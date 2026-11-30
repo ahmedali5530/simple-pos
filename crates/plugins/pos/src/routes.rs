@@ -3,14 +3,14 @@ use crate::billing::{
     PostBillOutcome,
 };
 use crate::models::{PostBillRequest, SetFocusRequest, SetSectionsRequest, TillShop};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::Json;
 use catalog_contract::CatalogApi;
 use platform_kernel::error::AppError;
 use platform_kernel::routes::{PluginRoutes, RegistrationError, TenantDb};
 use platform_runtime::events::Outbox;
-use serde_json::json;
+use serde_json::{json, Value};
 
 struct Fail(AppError);
 
@@ -33,9 +33,7 @@ fn till_fallback() -> TillShop {
 }
 
 fn catalog_needed(action: &str) -> AppError {
-    AppError::Conflict(format!(
-        "A catalog provider must be enabled {action}."
-    ))
+    AppError::Conflict(format!("A catalog provider must be enabled {action}."))
 }
 
 async fn snapshot(db: TenantDb) -> Result<Json<crate::models::PosSnapshot>, Fail> {
@@ -54,13 +52,8 @@ async fn settings(
 ) -> Result<Json<crate::models::PosSnapshot>, Fail> {
     let catalog = db.provider::<CatalogApi>();
     let mut tx = db.begin(false).await?;
-    let pos = crate::admin::save_shop_profile(
-        &mut tx,
-        catalog.as_deref(),
-        &till_fallback(),
-        &body,
-    )
-    .await?;
+    let pos = crate::admin::save_shop_profile(&mut tx, catalog.as_deref(), &till_fallback(), &body)
+        .await?;
     tx.commit().await?;
     Ok(Json(pos))
 }
@@ -91,8 +84,18 @@ async fn sections(
     Ok(Json(pos))
 }
 
+fn idempotency_key(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("idempotency-key")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| format!("pos.bills:{value}"))
+}
+
 async fn post_bill(
     db: TenantDb,
+    headers: HeaderMap,
     Json(body): Json<PostBillRequest>,
 ) -> Result<Json<crate::models::PostedBill>, Fail> {
     let user_id = db
@@ -102,7 +105,26 @@ async fn post_bill(
     let catalog = db
         .provider::<CatalogApi>()
         .ok_or_else(|| catalog_needed("to post a bill"))?;
+    let idem = idempotency_key(&headers);
     let mut tx = db.begin(false).await?;
+    if let Some(key) = idem.as_deref() {
+        let existing: Option<(Value,)> = sqlx::query_as(
+            "SELECT response FROM platform_idempotency_keys WHERE tenant_id = $1 AND key = $2",
+        )
+        .bind(db.tenant_id().as_uuid())
+        .bind(key)
+        .fetch_optional(tx.conn())
+        .await
+        .map_err(AppError::from)?;
+        if let Some((response,)) = existing {
+            tx.commit().await?;
+            let posted: crate::models::PostedBill =
+                serde_json::from_value(response).map_err(|_| {
+                    AppError::Conflict("Stored bill response could not be read.".into())
+                })?;
+            return Ok(Json(posted));
+        }
+    }
     let PostBillOutcome { mut posted, event } = post_bill_tx(
         &mut tx,
         &till_fallback(),
@@ -160,6 +182,23 @@ async fn post_bill(
     }
     posted.pos = load_pos_catalog_tx(&mut tx, &till_fallback(), &catalog).await?;
     Outbox::publish(&mut tx, &event).await?;
+    if let Some(key) = idem.as_deref() {
+        let response = serde_json::to_value(&posted)
+            .map_err(|_| AppError::BadRequest("The bill response could not be stored.".into()))?;
+        sqlx::query(
+            r#"
+            INSERT INTO platform_idempotency_keys (tenant_id, key, response)
+            VALUES ($1, $2, $3)
+            ON CONFLICT DO NOTHING
+            "#,
+        )
+        .bind(db.tenant_id().as_uuid())
+        .bind(key)
+        .bind(&response)
+        .execute(tx.conn())
+        .await
+        .map_err(AppError::from)?;
+    }
     tx.commit().await?;
     Ok(Json(posted))
 }

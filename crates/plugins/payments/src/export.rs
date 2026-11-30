@@ -72,10 +72,10 @@ fn xlsx(totals: &[MethodTotal], collected: i64, range_label: &str) -> Result<Vec
     let sheet = workbook.add_worksheet();
     sheet.set_name("Payments").sheet()?;
     sheet
-        .write_string(0, 0, &format!("Payment mix — {range_label}"))
+        .write_string(0, 0, format!("Payment mix — {range_label}"))
         .sheet()?;
     sheet
-        .write_string(1, 0, &format!("Collected {collected}"))
+        .write_string(1, 0, format!("Collected {collected}"))
         .sheet()?;
     for (col, name) in ["Method", "Bills", "Amount"].iter().enumerate() {
         sheet

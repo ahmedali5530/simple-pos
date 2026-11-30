@@ -2,10 +2,23 @@ import type { UiNavItem, UiPlugin, UiSettingsPage, UiSlotContribution } from '..
 import { enabledPlugins } from '../platform/enabled.svelte'
 
 /**
- * UI plugins are discovered from the filesystem, mirroring the generated Rust composition root.
- * A plugin is one directory: `src/plugins/<id>/index.ts` exports exactly one UI plugin.
+ * Slim default UI set (mirrors shop-api `plugins-default`). Paths are listed explicitly so Vite
+ * does not bundle opt-in packs (gift/fiscal/matrix/mobile/payments/tailor). To ship those UI
+ * packs, add their `./<id>/index.ts` entries here and enable the matching `plugin-*` Cargo features.
  */
-const modules = import.meta.glob<Record<string, unknown>>('./*/index.ts', { eager: true })
+const modules = import.meta.glob<Record<string, unknown>>(
+  [
+    './admin/index.ts',
+    './cash/index.ts',
+    './catalog/index.ts',
+    './core/index.ts',
+    './inventory/index.ts',
+    './pos/index.ts',
+    './printing/index.ts',
+    './reports/index.ts',
+  ],
+  { eager: true },
+)
 
 function isUiPlugin(value: unknown): value is UiPlugin {
   const candidate = value as Partial<UiPlugin> | null

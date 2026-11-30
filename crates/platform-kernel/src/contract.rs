@@ -24,9 +24,16 @@ pub struct ContractRegistry {
 }
 
 impl ContractRegistry {
-    pub fn get<T: Any + Send + Sync>(&self, enabled: &std::collections::HashSet<crate::manifest::PluginId>) -> Option<Arc<T>> {
+    pub fn get<T: Any + Send + Sync>(
+        &self,
+        enabled: &std::collections::HashSet<crate::manifest::PluginId>,
+    ) -> Option<Arc<T>> {
         let key = TypeId::of::<T>();
-        if self.owners.get(&key).is_some_and(|owner| !enabled.contains(owner)) {
+        if self
+            .owners
+            .get(&key)
+            .is_some_and(|owner| !enabled.contains(owner))
+        {
             return None;
         }
         self.providers.get(&key)?.clone().downcast::<T>().ok()
@@ -66,6 +73,11 @@ impl Registrar {
         self.current_owner = Some(owner);
     }
 
+    /// Clear the current plugin owner (host-owned registrations).
+    pub fn clear_owner(&mut self) {
+        self.current_owner = None;
+    }
+
     pub fn contracts(&self) -> ContractRegistry {
         ContractRegistry {
             providers: self.providers.clone(),
@@ -87,7 +99,6 @@ impl Registrar {
         self.capability_owners.push(self.current_owner.clone());
         self.capabilities.push((spec, handler));
     }
-
 }
 
 impl Default for Registrar {

@@ -47,16 +47,25 @@ async fn call(platform: &Platform, tenant: TenantId, method: &str, path: &str) -
         role: "manager".into(),
         permissions: vec!["*".into()],
     });
-    platform.plugin_router().oneshot(request).await.expect("router").status()
+    platform
+        .plugin_router()
+        .oneshot(request)
+        .await
+        .expect("router")
+        .status()
 }
 
 #[tokio::test]
 async fn disabling_pos_unregisters_bill_settlement() {
     let platform = boot().await;
     let suffix = &uuid::Uuid::new_v4().to_string()[..8];
-    let tenant = provision_tenant(platform.migration_pool(), &format!("pos-{suffix}"), "POS Shop")
-        .await
-        .expect("tenant");
+    let tenant = provision_tenant(
+        platform.migration_pool(),
+        &format!("pos-{suffix}"),
+        "POS Shop",
+    )
+    .await
+    .expect("tenant");
     PluginStateStore::install_missing(platform.runtime_pool(), tenant, &platform.catalog)
         .await
         .expect("install");

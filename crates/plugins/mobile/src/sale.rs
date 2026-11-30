@@ -37,7 +37,11 @@ impl EventHandler for StartWarranties {
 /// Mark the devices from the sales event sold and start their warranties.
 /// The event contains the sale facts, so this plugin does not query POS tables.
 async fn apply_bill(tx: &mut TenantTx<'_>, event: &BillPostedV3) -> Result<(), AppError> {
-    let lines: Vec<_> = event.lines.iter().filter(|line| line.source == "mobile.device").collect();
+    let lines: Vec<_> = event
+        .lines
+        .iter()
+        .filter(|line| line.source == "mobile.device")
+        .collect();
     if lines.is_empty() {
         return Ok(());
     }
@@ -51,19 +55,31 @@ async fn apply_bill(tx: &mut TenantTx<'_>, event: &BillPostedV3) -> Result<(), A
     for (line_index, line) in lines.into_iter().enumerate() {
         let qty = line.quantity.parse::<i32>().unwrap_or_default();
         let Some(item_id) = line.item_id else {
-            warn!(bill_id = event.bill_id, line_index, "mobile sale line has no catalog item id");
+            warn!(
+                bill_id = event.bill_id,
+                line_index, "mobile sale line has no catalog item id"
+            );
             continue;
         };
         if qty != 1 {
-            warn!(bill_id = event.bill_id, line_index, qty, "mobile device line has quantity other than one");
+            warn!(
+                bill_id = event.bill_id,
+                line_index, qty, "mobile device line has quantity other than one"
+            );
             continue;
         }
         let Some(device_id) = device_id_from_line(&line.reference, &line.details) else {
-            warn!(bill_id = event.bill_id, line_index, "mobile device line has no device reference");
+            warn!(
+                bill_id = event.bill_id,
+                line_index, "mobile device line has no device reference"
+            );
             continue;
         };
         if !seen.insert(device_id) {
-            warn!(bill_id = event.bill_id, line_index, device_id, "mobile device repeats on the same bill");
+            warn!(
+                bill_id = event.bill_id,
+                line_index, device_id, "mobile device repeats on the same bill"
+            );
             continue;
         }
 
@@ -91,15 +107,17 @@ async fn apply_bill(tx: &mut TenantTx<'_>, event: &BillPostedV3) -> Result<(), A
         .await?;
 
         if updated.rows_affected() == 0 {
-            let sold_here: Option<bool> = sqlx::query_scalar(
-                "SELECT sold_bill_id = $1 FROM mobile_devices WHERE id = $2",
-            )
-            .bind(event.bill_id)
-            .bind(device_id)
-            .fetch_optional(tx.conn())
-            .await?;
+            let sold_here: Option<bool> =
+                sqlx::query_scalar("SELECT sold_bill_id = $1 FROM mobile_devices WHERE id = $2")
+                    .bind(event.bill_id)
+                    .bind(device_id)
+                    .fetch_optional(tx.conn())
+                    .await?;
             if sold_here != Some(true) {
-                warn!(bill_id = event.bill_id, device_id, "mobile device is not available for this sale");
+                warn!(
+                    bill_id = event.bill_id,
+                    device_id, "mobile device is not available for this sale"
+                );
                 continue;
             }
         }

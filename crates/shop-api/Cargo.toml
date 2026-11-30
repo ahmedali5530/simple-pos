@@ -37,12 +37,30 @@ plugin-fiscal = { path = "../plugins/fiscal", optional = true }
 plugin-matrix = { path = "../plugins/matrix", optional = true }
 
 [features]
-# Compile-time plugin selection. The default deployment includes the current whole plugin set.
-default = ["plugins-all"]
-plugins-all = ["plugin-core", "plugin-catalog", "plugin-inventory", "plugin-pos", "plugin-cash", "plugin-printing", "plugin-reports", "plugin-tailor", "plugin-mobile", "plugin-gift", "plugin-payments", "plugin-fiscal", "plugin-matrix"]
+# Compile-time plugin selection. Default till is a slim core; opt-in packs stay optional.
+default = ["plugins-default"]
+plugins-default = [
+    "plugin-core",
+    "plugin-catalog",
+    "plugin-inventory",
+    "plugin-pos",
+    "plugin-cash",
+    "plugin-printing",
+    "plugin-reports",
+]
+# Full historical set (CI --all-features / opt-in packs). Not the shipping default.
+plugins-all = [
+    "plugins-default",
+    "plugin-tailor",
+    "plugin-mobile",
+    "plugin-gift",
+    "plugin-payments",
+    "plugin-fiscal",
+    "plugin-matrix",
+]
 plugin-core = ["dep:plugin-core"]
 plugin-catalog = ["dep:plugin-catalog"]
-# Inventory/POS/cash/reports/mobile stay compile-standalone; pair providers at deploy time.
+# Inventory/POS/cash/reports stay compile-standalone; pair providers at deploy time.
 plugin-inventory = ["dep:plugin-inventory"]
 plugin-pos = ["dep:plugin-pos"]
 plugin-cash = ["dep:plugin-cash"]

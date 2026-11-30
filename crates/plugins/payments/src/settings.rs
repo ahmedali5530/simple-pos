@@ -53,6 +53,7 @@ impl Default for PaymentsSettings {
     }
 }
 
+#[allow(dead_code)]
 pub fn method_for(type_id: &str) -> String {
     format!("{METHOD_PREFIX}{type_id}")
 }
@@ -62,12 +63,11 @@ pub fn type_id_from_method(method: &str) -> Option<&str> {
 }
 
 pub async fn load(tx: &mut TenantTx<'_>) -> Result<PaymentsSettings, AppError> {
-    let value: Option<Value> = sqlx::query_scalar(
-        "SELECT value FROM plugin_settings WHERE plugin_id = $1",
-    )
-    .bind(PLUGIN_ID)
-    .fetch_optional(tx.conn())
-    .await?;
+    let value: Option<Value> =
+        sqlx::query_scalar("SELECT value FROM plugin_settings WHERE plugin_id = $1")
+            .bind(PLUGIN_ID)
+            .fetch_optional(tx.conn())
+            .await?;
     let Some(value) = value else {
         return Ok(PaymentsSettings::default());
     };

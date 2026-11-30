@@ -36,7 +36,8 @@ fn contains_word(line: &str, word: &str) -> bool {
     while let Some(found) = line[start..].find(std::str::from_utf8(word).unwrap()) {
         let at = start + found;
         let before = at == 0 || !bytes[at - 1].is_ascii_alphanumeric();
-        let after = at + word.len() == bytes.len() || !bytes[at + word.len()].is_ascii_alphanumeric();
+        let after =
+            at + word.len() == bytes.len() || !bytes[at + word.len()].is_ascii_alphanumeric();
         if before && after {
             return true;
         }
@@ -100,11 +101,14 @@ fn engine_crates_do_not_depend_on_business_code() {
     ] {
         let text = fs::read_to_string(root.join(rel)).expect(rel);
         let deps = text.split("[dev-dependencies]").next().unwrap_or(&text);
-        for banned in ["shop-core", "plugin-", "catalog-contract", "inventory-contract", "sales-contract"] {
-            assert!(
-                !deps.contains(banned),
-                "{rel} depends on {banned}"
-            );
+        for banned in [
+            "shop-core",
+            "plugin-",
+            "catalog-contract",
+            "inventory-contract",
+            "sales-contract",
+        ] {
+            assert!(!deps.contains(banned), "{rel} depends on {banned}");
         }
     }
 }
@@ -117,7 +121,10 @@ fn the_legacy_shop_core_crate_is_gone() {
         "shop-core was removed; business code lives in plugins"
     );
     let host = fs::read_to_string(root.join("crates/shop-api/Cargo.toml")).unwrap();
-    assert!(!host.contains("shop-core"), "shop-api must not depend on shop-core");
+    assert!(
+        !host.contains("shop-core"),
+        "shop-api must not depend on shop-core"
+    );
     let source = fs::read_to_string(root.join("crates/shop-api/src/lib.rs")).unwrap();
     for legacy in [
         "\"/api/items",

@@ -94,13 +94,7 @@ pub fn table_pdf(
         ));
         for i in 1..=chunk.len() {
             let y = table_top - header_h - i as f32 * row_h;
-            stream.push_str(&format!(
-                "{} {} m {} {} l S\n",
-                left,
-                y,
-                left + table_w,
-                y
-            ));
+            stream.push_str(&format!("{} {} m {} {} l S\n", left, y, left + table_w, y));
         }
 
         let mut hx = left;

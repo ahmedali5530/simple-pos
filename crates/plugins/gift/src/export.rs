@@ -82,7 +82,7 @@ fn xlsx(
         .write_string(
             1,
             0,
-            &format!("Cards {cards} · Issued {issued} · Outstanding {outstanding}"),
+            format!("Cards {cards} · Issued {issued} · Outstanding {outstanding}"),
         )
         .sheet()?;
     for (col, name) in ["Code", "Issued", "Balance", "Status", "Bill", "When"]

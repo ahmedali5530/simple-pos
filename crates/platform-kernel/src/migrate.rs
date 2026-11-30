@@ -8,11 +8,7 @@ pub struct Migration {
 
 impl Migration {
     pub const fn new(version: i64, name: &'static str, sql: &'static str) -> Self {
-        Self {
-            version,
-            name,
-            sql,
-        }
+        Self { version, name, sql }
     }
 
     pub fn checksum(&self) -> String {

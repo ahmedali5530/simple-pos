@@ -119,11 +119,11 @@ impl Plugin for InventoryPlugin {
                 catalog: catalog.clone(),
             },
         ))));
-        registrar.provide(Arc::new(
-            inventory_contract::InventoryWorkbookProvider(Arc::new(workbook::PgInventoryWorkbook {
+        registrar.provide(Arc::new(inventory_contract::InventoryWorkbookProvider(
+            Arc::new(workbook::PgInventoryWorkbook {
                 catalog: catalog.clone(),
-            })),
-        ));
+            }),
+        )));
         registrar.capability(
             Capability {
                 id: "inventory.summary".into(),

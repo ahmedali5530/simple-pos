@@ -54,7 +54,9 @@ fn normalize_tenders(raw: &[TenderInput], total: i32) -> Result<Vec<SaleTender>,
             return Err(AppError::BadRequest("Every tender needs a method.".into()));
         }
         if method.chars().count() > MAX_TENDER_METHOD_LEN {
-            return Err(AppError::BadRequest("That tender method is too long.".into()));
+            return Err(AppError::BadRequest(
+                "That tender method is too long.".into(),
+            ));
         }
         if tender.amount < 1 {
             return Err(AppError::BadRequest(
@@ -239,6 +241,7 @@ pub async fn load_pos_shop_tx(
         all_sections: Vec::new(),
         categories: Vec::new(),
         last_section_id,
+        price_rules: load_pos_price_rules(tx).await?,
     })
 }
 
@@ -337,7 +340,41 @@ pub async fn load_pos_catalog_tx(
         all_sections,
         categories,
         last_section_id,
+        price_rules: load_pos_price_rules(tx).await?,
     })
+}
+
+async fn load_pos_price_rules(
+    tx: &mut platform_kernel::context::TenantTx<'_>,
+) -> Result<Vec<crate::models::PosPriceRule>, AppError> {
+    let enabled = platform_runtime::declarative::DeclarativeStore::list_enabled(tx).await?;
+    let mut rules = Vec::new();
+    for entry in enabled {
+        for rule in &entry.package.price_rules {
+            if !entry
+                .granted_permissions
+                .iter()
+                .any(|p| p == &rule.permission)
+            {
+                continue;
+            }
+            let percent_off_total = match &rule.effect {
+                platform_declarative::PriceRuleEffect::PercentOffTotal { percent } => {
+                    Some(*percent)
+                }
+            };
+            rules.push(crate::models::PosPriceRule {
+                package_id: entry.package.id.clone(),
+                id: rule.id.clone(),
+                label: rule.label.clone(),
+                percent_off_total,
+                always: rule.when.always,
+                days_of_week: rule.when.days_of_week.clone(),
+                min_subtotal: rule.when.min_subtotal,
+            });
+        }
+    }
+    Ok(rules)
 }
 
 pub async fn set_pos_focus_tx(
@@ -421,6 +458,7 @@ fn map_bill_line_error(err: sqlx::Error) -> AppError {
     AppError::Db(err)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn post_bill_tx(
     tx: &mut platform_kernel::context::TenantTx<'_>,
     shop: &TillShop,
@@ -600,6 +638,32 @@ pub async fn post_bill_tx(
         });
     }
 
+    // Host extension pipeline: before_adjust → declarative → sandbox adjust → after_adjust.
+    let amounts: Vec<i32> = prepared.iter().map(|sale| sale.amount).collect();
+    let mut tender_inputs: Vec<TenderInput> = tenders.to_vec();
+    let adjusted = platform_runtime::bill_pipeline::run_adjust_pipeline(
+        tx,
+        platform_runtime::bill_pipeline::BillAdjustInput {
+            line_amounts: amounts,
+            total,
+            tenders: tender_inputs
+                .iter()
+                .map(|t| platform_runtime::bill_pipeline::PipelineTender {
+                    method: t.method.clone(),
+                    amount: t.amount,
+                    reference: t.reference.clone(),
+                })
+                .collect(),
+        },
+    )
+    .await?;
+    total = adjusted.total;
+    for (index, hooked) in adjusted.tenders.into_iter().enumerate() {
+        if let Some(input) = tender_inputs.get_mut(index) {
+            input.reference = hooked.reference;
+        }
+    }
+
     let bill_id = sqlx::query_scalar::<_, i32>("SELECT nextval('bills_id_seq')::int")
         .fetch_one(tx.conn())
         .await?;
@@ -645,7 +709,7 @@ pub async fn post_bill_tx(
         .map_err(map_bill_line_error)?;
     }
 
-    let tenders = normalize_tenders(tenders, total)?;
+    let tenders = normalize_tenders(&tender_inputs, total)?;
     for tender in &tenders {
         sqlx::query(
             r#"

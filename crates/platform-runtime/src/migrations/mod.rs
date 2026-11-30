@@ -34,7 +34,11 @@ pub async fn applied(pool: &PgPool, owner: &str) -> Result<Vec<i64>, AppError> {
     Ok(rows.into_iter().map(|(v,)| v).collect())
 }
 
-pub async fn run_owner(pool: &PgPool, owner: &str, migrations: &[Migration]) -> Result<(), AppError> {
+pub async fn run_owner(
+    pool: &PgPool,
+    owner: &str,
+    migrations: &[Migration],
+) -> Result<(), AppError> {
     // Session locks are tied to one connection. Hold that connection until unlock
     // so a pooled checkout cannot leave the lock behind.
     let mut conn = pool.acquire().await?;
@@ -49,7 +53,11 @@ pub async fn run_owner(pool: &PgPool, owner: &str, migrations: &[Migration]) -> 
     result
 }
 
-async fn run_owner_inner(pool: &PgPool, owner: &str, migrations: &[Migration]) -> Result<(), AppError> {
+async fn run_owner_inner(
+    pool: &PgPool,
+    owner: &str,
+    migrations: &[Migration],
+) -> Result<(), AppError> {
     ensure_table(pool).await?;
     let done = applied(pool, owner).await?;
     let pending: Vec<&Migration> = migrations
@@ -91,7 +99,12 @@ async fn run_owner_inner(pool: &PgPool, owner: &str, migrations: &[Migration]) -
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
-        tracing::info!(owner, version = migration.version, name = migration.name, "applied migration");
+        tracing::info!(
+            owner,
+            version = migration.version,
+            name = migration.name,
+            "applied migration"
+        );
     }
     Ok(())
 }
@@ -132,10 +145,7 @@ fn tables_named_in_sql(sql: &str) -> BTreeSet<String> {
                 .filter(|name| !name.is_empty())
             {
                 let name = name.trim_matches('"').trim_start_matches("public.");
-                if name
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '_')
-                {
+                if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
                     tables.insert(name.to_ascii_lowercase());
                 }
             }

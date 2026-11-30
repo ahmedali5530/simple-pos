@@ -333,7 +333,7 @@ async fn upgrade_from_legacy_migrations() {
         ORDER BY table_name
         "#,
     )
-    .bind(&[
+    .bind([
         "sections",
         "categories",
         "items",

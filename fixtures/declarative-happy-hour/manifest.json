@@ -1,0 +1,43 @@
+{
+  "manifest_version": 3,
+  "id": "happy.hour",
+  "name": "Happy hour",
+  "version": "1.0.0",
+  "kernel": "^1.0",
+  "description": "Always-on 10% off total — Phase 7 declarative proof package.",
+  "tier": "declarative",
+  "permissions": ["sales.price_rules.apply"],
+  "on_failure": "skip",
+  "custom_fields": [
+    {
+      "entity": "items",
+      "name": "loyalty_note",
+      "label": "Loyalty note",
+      "type": "text",
+      "required": false
+    }
+  ],
+  "price_rules": [
+    {
+      "id": "always_ten",
+      "label": "Happy hour 10% off",
+      "when": { "always": true },
+      "effect": { "type": "percent_off_total", "percent": 10 },
+      "permission": "sales.price_rules.apply"
+    }
+  ],
+  "print_templates": [
+    {
+      "id": "happy_footer",
+      "label": "Happy hour footer",
+      "body": "Thanks — happy hour discount applied.\n"
+    }
+  ],
+  "report_definitions": [
+    {
+      "id": "happy_summary",
+      "label": "Happy hour summary",
+      "description": "Stub report page contributed by the declarative package."
+    }
+  ]
+}

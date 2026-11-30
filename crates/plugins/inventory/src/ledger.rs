@@ -90,7 +90,12 @@ pub async fn adjust_stock(
         -move_request.qty
     };
 
-    if catalog.0.get_item(tx, move_request.item_id).await?.is_none() {
+    if catalog
+        .0
+        .get_item(tx, move_request.item_id)
+        .await?
+        .is_none()
+    {
         return Err(AppError::NotFound(
             "That item is no longer in the catalog.".into(),
         ));
@@ -128,7 +133,7 @@ pub async fn adjust_stock(
                 "Enter the total amount for this purchase.".into(),
             ));
         };
-        if total < 0 || total > 1_000_000_000 {
+        if !(0..=1_000_000_000).contains(&total) {
             return Err(AppError::BadRequest(
                 "Enter a purchase total the till can store.".into(),
             ));
@@ -653,11 +658,10 @@ async fn movements_tx(
 async fn matrix_tables_present(
     tx: &mut platform_kernel::context::TenantTx<'_>,
 ) -> Result<bool, AppError> {
-    let present = sqlx::query_scalar::<_, bool>(
-        "SELECT to_regclass('public.matrix_skus') IS NOT NULL",
-    )
-    .fetch_one(tx.conn())
-    .await?;
+    let present =
+        sqlx::query_scalar::<_, bool>("SELECT to_regclass('public.matrix_skus') IS NOT NULL")
+            .fetch_one(tx.conn())
+            .await?;
     Ok(present)
 }
 
@@ -679,9 +683,10 @@ async fn matrix_stock_units(
     if !matrix_tables_present(tx).await? {
         return Ok(0);
     }
-    let units = sqlx::query_scalar::<_, i64>("SELECT COALESCE(SUM(stock), 0)::bigint FROM matrix_skus")
-        .fetch_one(tx.conn())
-        .await?;
+    let units =
+        sqlx::query_scalar::<_, i64>("SELECT COALESCE(SUM(stock), 0)::bigint FROM matrix_skus")
+            .fetch_one(tx.conn())
+            .await?;
     Ok(units)
 }
 

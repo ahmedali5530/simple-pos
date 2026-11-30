@@ -49,5 +49,6 @@ pub trait EventHandler: Send + Sync {
     fn owner_plugin(&self) -> Option<&str> {
         None
     }
-    async fn handle(&self, tx: &mut TenantTx<'_>, envelope: &EventEnvelope) -> Result<(), AppError>;
+    async fn handle(&self, tx: &mut TenantTx<'_>, envelope: &EventEnvelope)
+        -> Result<(), AppError>;
 }

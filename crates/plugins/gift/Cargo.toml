@@ -8,6 +8,7 @@ license = "MIT"
 async-trait = "0.1"
 axum = { version = "0.8", features = ["json"] }
 platform-kernel = { path = "../../platform-kernel" }
+platform-runtime = { path = "../../platform-runtime" }
 platform-sheets = { path = "../../platform-sheets" }
 rust_xlsxwriter = "0.102"
 sales-contract = { path = "../../contracts/sales-contract" }

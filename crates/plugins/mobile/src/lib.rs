@@ -103,12 +103,23 @@ mod tests {
         let plugin = MobilePlugin;
         let manifest = plugin.manifest();
         manifest.validate().unwrap();
-        assert!(manifest.events_consumed.iter().any(|event| event == "sales.bill_posted"));
+        assert!(manifest
+            .events_consumed
+            .iter()
+            .any(|event| event == "sales.bill_posted"));
         assert_eq!(manifest.slot_contributions.len(), 2);
-        assert_eq!(manifest.nav.len(), 1, "devices and warranty sit under one group");
+        assert_eq!(
+            manifest.nav.len(),
+            1,
+            "devices and warranty sit under one group"
+        );
         let group = &manifest.nav[0];
         assert!(group.href.is_empty());
-        let children: Vec<_> = group.children.iter().map(|item| item.href.as_str()).collect();
+        let children: Vec<_> = group
+            .children
+            .iter()
+            .map(|item| item.href.as_str())
+            .collect();
         assert_eq!(children, vec!["/mobile/devices", "/mobile/warranty"]);
         let declared = manifest
             .permissions

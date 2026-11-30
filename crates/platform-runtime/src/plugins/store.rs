@@ -152,7 +152,7 @@ impl PluginStateStore {
             let Ok(stored_version) = Version::parse(&stored) else {
                 continue;
             };
-            if stored_version == compiled || stored_version > compiled {
+            if stored_version >= compiled {
                 continue;
             }
             sqlx::query(

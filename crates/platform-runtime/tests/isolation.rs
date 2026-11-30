@@ -37,12 +37,11 @@ async fn tenant_a_cannot_read_tenant_b_sections() {
     let pool = platform.runtime_pool();
 
     // Confirm we are not bypassing RLS.
-    let (name, bypass): (String, bool) = sqlx::query_as(
-        "SELECT rolname, rolbypassrls FROM pg_roles WHERE rolname = current_user",
-    )
-    .fetch_one(pool)
-    .await
-    .expect("role");
+    let (name, bypass): (String, bool) =
+        sqlx::query_as("SELECT rolname, rolbypassrls FROM pg_roles WHERE rolname = current_user")
+            .fetch_one(pool)
+            .await
+            .expect("role");
     assert_eq!(name, "platform_app");
     assert!(!bypass, "platform_app must not bypass RLS");
 
@@ -98,8 +97,7 @@ async fn insert_without_tenant_context_fails_or_is_invisible() {
         .fetch_one(&mut *tx)
         .await;
     let _ = tx.rollback().await;
-    match count {
-        Ok(n) => assert_eq!(n, 0, "no-context must see zero rows, got {n}"),
-        Err(_) => {}
+    if let Ok(n) = count {
+        assert_eq!(n, 0, "no-context must see zero rows, got {n}");
     }
 }

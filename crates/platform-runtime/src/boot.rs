@@ -89,12 +89,37 @@ impl Platform {
 
         for plugin in catalog.plugins_in_order() {
             let manifest = plugin.manifest();
-            migrations::run_owner(&pools.migration, manifest.id.as_str(), plugin.migrations()).await?;
+            migrations::run_owner(&pools.migration, manifest.id.as_str(), plugin.migrations())
+                .await?;
         }
         roles::grant_existing(&pools.migration).await?;
         sync_permissions(&pools.migration, &catalog).await?;
-        for id in PluginStateStore::install_missing(&pools.runtime, TenantId::DEFAULT, &catalog).await? {
+        for id in
+            PluginStateStore::install_missing(&pools.runtime, TenantId::DEFAULT, &catalog).await?
+        {
             tracing::info!(plugin = id.as_str(), "plugin row added for this tenant");
+        }
+        match crate::declarative::DeclarativeStore::sync_from_disk(
+            &pools.runtime,
+            TenantId::DEFAULT,
+        )
+        .await
+        {
+            Ok(n) if n > 0 => tracing::info!(count = n, "synced declarative packages from disk"),
+            Ok(_) => {}
+            Err(err) => tracing::warn!(error = %err, "declarative package sync skipped"),
+        }
+        match crate::sandbox::SandboxStore::sync_from_disk(&pools.runtime, TenantId::DEFAULT).await
+        {
+            Ok(n) if n > 0 => tracing::info!(count = n, "synced sandbox packages from disk"),
+            Ok(_) => {}
+            Err(err) => tracing::warn!(error = %err, "sandbox package sync skipped"),
+        }
+        // Phase 9: provision per-plugin schemas/roles for installed sandbox packages.
+        match crate::sandbox::SandboxStore::provision_data_schemas(&pools.migration).await {
+            Ok(n) if n > 0 => tracing::info!(count = n, "provisioned plugin data schemas"),
+            Ok(_) => {}
+            Err(err) => tracing::warn!(error = %err, "plugin data schema provision skipped"),
         }
         for (plugin, from, to) in
             PluginStateStore::adopt_versions(&pools.runtime, TenantId::DEFAULT, &catalog).await?
@@ -103,7 +128,8 @@ impl Platform {
         }
 
         let enabled = Arc::new(EnabledPlugins::new(pools.runtime.clone(), catalog.clone()));
-        let lifecycle = PluginLifecycle::new(pools.runtime.clone(), catalog.clone(), enabled.clone());
+        let lifecycle =
+            PluginLifecycle::new(pools.runtime.clone(), catalog.clone(), enabled.clone());
 
         let mut registrar = Registrar::new();
         let mut route_mounts = Vec::new();
@@ -127,7 +153,10 @@ impl Platform {
             plugin.event_handlers(&mut events)?;
             handlers.extend(events.into_handlers());
         }
-        handlers.extend(registrar.event_handlers.drain(..));
+        // Phase 8: sandbox gift tender/issue must run even when Tier A gift is off.
+        registrar.clear_owner();
+        crate::sandbox_gift::register(&mut registrar);
+        handlers.append(&mut registrar.event_handlers);
 
         validate_registered_capabilities(&catalog, &registrar)?;
 
@@ -155,7 +184,8 @@ impl Platform {
             registrar.contracts(),
         );
         let plugin_router = plugin_routes.router();
-        let gateway = CapabilityGateway::new(pools.runtime.clone(), capability_registry, enabled.clone());
+        let gateway =
+            CapabilityGateway::new(pools.runtime.clone(), capability_registry, enabled.clone());
         let dispatcher = EventDispatcher::new(pools.runtime.clone(), handlers, enabled.clone());
         let stop_dispatcher = Some(dispatcher.spawn());
 
@@ -194,27 +224,55 @@ fn validate_registered_capabilities(
     catalog: &PluginCatalog,
     registrar: &Registrar,
 ) -> Result<(), AppError> {
-    let mut registered: HashMap<_, HashMap<String, (String, platform_kernel::capability::CapabilityEffect)>> = HashMap::new();
+    let mut registered: HashMap<
+        _,
+        HashMap<String, (String, platform_kernel::capability::CapabilityEffect)>,
+    > = HashMap::new();
     for (index, (spec, _)) in registrar.capabilities.iter().enumerate() {
-        let Some(owner) = registrar.capability_owners.get(index).and_then(Option::as_ref) else {
-            return Err(AppError::BadRequest(format!("capability `{}` has no plugin owner", spec.id)));
+        let Some(owner) = registrar
+            .capability_owners
+            .get(index)
+            .and_then(Option::as_ref)
+        else {
+            return Err(AppError::BadRequest(format!(
+                "capability `{}` has no plugin owner",
+                spec.id
+            )));
         };
-        if registered.entry(owner.clone()).or_default()
-            .insert(spec.id.clone(), (spec.permission.clone(), spec.effect)).is_some()
+        if registered
+            .entry(owner.clone())
+            .or_default()
+            .insert(spec.id.clone(), (spec.permission.clone(), spec.effect))
+            .is_some()
         {
-            return Err(AppError::BadRequest(format!("capability `{}` is registered more than once", spec.id)));
+            return Err(AppError::BadRequest(format!(
+                "capability `{}` is registered more than once",
+                spec.id
+            )));
         }
     }
     for manifest in catalog.manifests() {
         let actual = registered.remove(&manifest.id).unwrap_or_default();
         for declared in &manifest.capabilities {
             match actual.get(&declared.id) {
-                Some((permission, effect)) if permission == &declared.permission && effect == &declared.effect => {}
-                _ => return Err(AppError::BadRequest(format!("plugin `{}` capability `{}` does not match its manifest declaration", manifest.id, declared.id))),
+                Some((permission, effect))
+                    if permission == &declared.permission && effect == &declared.effect => {}
+                _ => {
+                    return Err(AppError::BadRequest(format!(
+                        "plugin `{}` capability `{}` does not match its manifest declaration",
+                        manifest.id, declared.id
+                    )))
+                }
             }
         }
-        if let Some(unexpected) = actual.keys().find(|id| !manifest.capabilities.iter().any(|cap| &cap.id == *id)) {
-            return Err(AppError::BadRequest(format!("plugin `{}` registers undeclared capability `{unexpected}`", manifest.id)));
+        if let Some(unexpected) = actual
+            .keys()
+            .find(|id| !manifest.capabilities.iter().any(|cap| &cap.id == *id))
+        {
+            return Err(AppError::BadRequest(format!(
+                "plugin `{}` registers undeclared capability `{unexpected}`",
+                manifest.id
+            )));
         }
     }
     Ok(())

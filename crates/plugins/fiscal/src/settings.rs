@@ -70,9 +70,7 @@ impl FiscalSettingsForm {
     pub fn checked(self) -> Result<FiscalSettings, AppError> {
         let authority = self.authority.trim().to_ascii_lowercase();
         if authority != "fbr" && authority != "pra" {
-            return Err(AppError::BadRequest(
-                "Authority must be FBR or PRA.".into(),
-            ));
+            return Err(AppError::BadRequest("Authority must be FBR or PRA.".into()));
         }
         let mode = self.mode.trim().to_ascii_lowercase();
         if mode != "demo" && mode != "sandbox" && mode != "live" {

@@ -1,4 +1,4 @@
-use crate::models::{BarcodeRule, PosSnapshot, TillShop, PosSettingsForm};
+use crate::models::{BarcodeRule, PosSettingsForm, PosSnapshot, TillShop};
 use platform_kernel::error::AppError;
 
 fn friendly_unique(err: sqlx::Error) -> AppError {

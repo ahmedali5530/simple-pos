@@ -1,6 +1,6 @@
 pub mod pools;
-pub mod roles;
 pub mod rls_validator;
+pub mod roles;
 pub mod tenant_table;
 pub mod tenant_tx;
 

@@ -3,7 +3,8 @@
   import ItemPicture from '../../../lib/ui/ItemPicture.svelte'
   import VirtualGrid from '../../../lib/ui/VirtualGrid.svelte'
   import { formatMoney } from '../../../lib/money'
-  import type { CartLine, Category, ItemVariant, PosItem, PosSection } from '../../../lib/types'
+  import type { CartLine, Category, ItemVariant, PosItem, PosPriceRule, PosSection } from '../../../lib/types'
+  import { applyPriceRules } from '../../../lib/priceRules'
   import { Button } from '../../../lib/ui'
   import Slot from '../../../platform/Slot.svelte'
   import { hasExclusiveItemOptions, hasItemOptions } from '../../../platform/itemOptions'
@@ -33,6 +34,7 @@
     onCustomer: (name: string) => void
     tenders: PosTender[]
     onTenders: (tenders: PosTender[]) => void
+    priceRules?: PosPriceRule[]
   }
 
   let {
@@ -58,6 +60,7 @@
     onCustomer,
     tenders,
     onTenders,
+    priceRules = [],
   }: Props = $props()
 
   let scanCode = $state('')
@@ -122,7 +125,8 @@
     section.items.filter((item) => filter === 'all' || item.category_id === filter),
   )
 
-  const total = $derived(lines.reduce((sum, line) => sum + line.rate * line.qty, 0))
+  const subtotal = $derived(lines.reduce((sum, line) => sum + line.rate * line.qty, 0))
+  const total = $derived(applyPriceRules(subtotal, priceRules).total)
   const hasLineDetails = $derived(slotsFor('pos.line-detail').length > 0)
 
   function money(amount: number) {

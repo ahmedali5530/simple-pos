@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://chaska.local/schemas/adjust-bill-result.v1.json",
+  "title": "adjust-bill result (chaska:host@0.1.0)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["adjustments"],
+  "properties": {
+    "adjustments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["kind"],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "percent_off_total",
+              "set_tender_reference",
+              "block_sale"
+            ]
+          },
+          "percent": { "type": "integer", "minimum": 1, "maximum": 100 },
+          "tender_index": { "type": "integer", "minimum": 0 },
+          "reference": { "type": "string" },
+          "message": { "type": "string" }
+        }
+      }
+    }
+  }
+}

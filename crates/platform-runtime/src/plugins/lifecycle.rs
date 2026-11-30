@@ -49,7 +49,9 @@ impl PluginLifecycle {
 
         // Core is platform infrastructure and cannot be disabled.
         if id.as_str() == "core" && !enabled {
-            return Err(AppError::Forbidden("The core plugin cannot be disabled.".into()));
+            return Err(AppError::Forbidden(
+                "The core plugin cannot be disabled.".into(),
+            ));
         }
 
         let mut tx = TenantTx::begin_with(&self.pool, tenant_id, actor.clone(), false).await?;
@@ -68,7 +70,11 @@ impl PluginLifecycle {
         }
 
         PluginStateStore::upsert(&mut tx, tenant_id, &id, enabled, &version, &actor).await?;
-        let action = if enabled { "plugin.enabled" } else { "plugin.disabled" };
+        let action = if enabled {
+            "plugin.enabled"
+        } else {
+            "plugin.disabled"
+        };
         sqlx::query(
             r#"
             INSERT INTO platform_audit_log (tenant_id, actor_id, action, detail)

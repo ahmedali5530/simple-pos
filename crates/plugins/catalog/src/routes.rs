@@ -33,9 +33,9 @@ impl IntoResponse for Fail {
 }
 
 async fn snapshot(db: TenantDb) -> Result<Json<CatalogSnapshot>, Fail> {
-    let catalog = db.provider::<CatalogApi>().ok_or_else(|| {
-        AppError::Conflict("The catalog provider is not registered.".into())
-    })?;
+    let catalog = db
+        .provider::<CatalogApi>()
+        .ok_or_else(|| AppError::Conflict("The catalog provider is not registered.".into()))?;
     let mut tx = db.begin(true).await?;
     let body = catalog.0.snapshot(&mut tx).await?;
     tx.commit().await?;

@@ -16,6 +16,10 @@ impl TenderApply for GiftTenderApply {
         if tender.method != "gift.card" {
             return Ok(false);
         }
+        // Phase 8: host `sandbox_gift` owns debit when the sandbox package is on.
+        if platform_runtime::sandbox::SandboxStore::gift_sandbox_enabled(tx).await? {
+            return Ok(false);
+        }
         let code = normalize_code(&tender.reference)?;
         let row = sqlx::query_as::<_, CardRow>(
             r#"
@@ -87,7 +91,9 @@ pub fn normalize_code(raw: &str) -> Result<String, AppError> {
         ));
     }
     if code.chars().count() > 64 {
-        return Err(AppError::BadRequest("That gift card code is too long.".into()));
+        return Err(AppError::BadRequest(
+            "That gift card code is too long.".into(),
+        ));
     }
     Ok(code)
 }

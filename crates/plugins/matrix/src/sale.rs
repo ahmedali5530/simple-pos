@@ -37,7 +37,10 @@ impl EventHandler for MatrixSaleHook {
             .filter(|line| line.source == "matrix.sku")
             .count();
         if count > 0 {
-            debug!(bill_id = event.bill_id, count, "matrix SKU lines already applied at insert");
+            debug!(
+                bill_id = event.bill_id,
+                count, "matrix SKU lines already applied at insert"
+            );
         }
         Ok(())
     }

@@ -41,11 +41,347 @@ fn plugins(args: &[String]) -> Result<()> {
         "check" => check(),
         "list" => list(),
         "install" => install(rest),
+        "install-decl" => install_decl(rest),
+        "install-wasm" => install_wasm(rest),
         "remove" => remove(rest),
+        "remove-decl" => remove_decl(rest),
+        "remove-wasm" => remove_wasm(rest),
         "new" => scaffold(rest),
         "package" => package_cmd(rest),
+        "gen-key" => gen_key(rest),
+        "sign" => sign_pkg(rest),
+        "verify" => verify_pkg(rest),
         other => bail!("unknown command `plugins {other}`; run `cargo xtask` for help"),
     }
+}
+
+fn gen_key(args: &[String]) -> Result<()> {
+    let out = args
+        .first()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root().join("fixtures/signing"));
+    fs::create_dir_all(&out)?;
+    let (signing, trust) = platform_runtime::signing::generate_dev_keypair();
+    let secret_hex = hex::encode(signing.to_bytes());
+    fs::write(out.join("dev.secret.hex"), format!("{secret_hex}\n"))?;
+    let keys = serde_json::json!({ "keys": [trust] });
+    let trust_dir = root().join("packages/trust");
+    fs::create_dir_all(&trust_dir)?;
+    fs::write(
+        trust_dir.join("publisher_keys.json"),
+        serde_json::to_vec_pretty(&keys)?,
+    )?;
+    fs::write(out.join("publisher_keys.json"), serde_json::to_vec_pretty(&keys)?)?;
+    println!("Wrote dev keypair under {}", out.display());
+    println!("Trust store → {}", trust_dir.join("publisher_keys.json").display());
+    Ok(())
+}
+
+fn sign_pkg(args: &[String]) -> Result<()> {
+    let mut secret: Option<String> = None;
+    let mut kid = "dev".to_string();
+    let mut source: Option<PathBuf> = None;
+    let mut out: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--secret" => {
+                i += 1;
+                secret = Some(fs::read_to_string(args.get(i).context("--secret path")?)?.trim().to_string());
+            }
+            "--kid" => {
+                i += 1;
+                kid = args.get(i).context("--kid value")?.clone();
+            }
+            "--out" => {
+                i += 1;
+                out = Some(PathBuf::from(args.get(i).context("--out path")?));
+            }
+            other if other.starts_with('-') => bail!("unknown flag `{other}`"),
+            other => {
+                if source.is_some() {
+                    bail!("unexpected argument `{other}`");
+                }
+                source = Some(PathBuf::from(other));
+            }
+        }
+        i += 1;
+    }
+    let source = source.context("usage: cargo xtask plugins sign <dir> --secret <hexfile> [--out file.chaska]")?;
+    let secret = secret.context("--secret required")?;
+    let signing = platform_runtime::signing::signing_key_from_hex(&secret)
+        .map_err(|e| anyhow!(e.to_string()))?;
+    let out = out.unwrap_or_else(|| {
+        let id = source.file_name().and_then(|s| s.to_str()).unwrap_or("pkg");
+        root().join("packages/registry").join(format!("{id}.chaska"))
+    });
+    platform_runtime::signing::write_signed_archive(&source, &out, &kid, &signing)
+        .map_err(|e| anyhow!(e.to_string()))?;
+    println!("Signed {}", out.display());
+    Ok(())
+}
+
+fn verify_pkg(args: &[String]) -> Result<()> {
+    let path = PathBuf::from(args.first().context("usage: cargo xtask plugins verify <file.chaska>")?);
+    let (manifest, sig) = platform_runtime::signing::verify_archive(&path)
+        .map_err(|e| anyhow!(e.to_string()))?;
+    println!(
+        "OK {}@{} kid={} sha256={}",
+        manifest.get("id").and_then(|v| v.as_str()).unwrap_or("?"),
+        manifest.get("version").and_then(|v| v.as_str()).unwrap_or("?"),
+        sig.kid,
+        sig.content_sha256
+    );
+    Ok(())
+}
+
+fn declarative_root() -> PathBuf {
+    root().join("packages/declarative")
+}
+
+fn install_decl(args: &[String]) -> Result<()> {
+    let mut force = false;
+    let mut enable = false;
+    let mut path_arg: Option<&str> = None;
+    for arg in args {
+        match arg.as_str() {
+            "--force" => force = true,
+            "--enable" => enable = true,
+            other if other.starts_with('-') => bail!("unknown flag `{other}`"),
+            other => {
+                if path_arg.is_some() {
+                    bail!("usage: cargo xtask plugins install-decl <path> [--force] [--enable]");
+                }
+                path_arg = Some(other);
+            }
+        }
+    }
+    let Some(path_arg) = path_arg else {
+        bail!("usage: cargo xtask plugins install-decl <path> [--force] [--enable]");
+    };
+    let source = Path::new(path_arg);
+    let source = if source.is_absolute() {
+        source.to_path_buf()
+    } else {
+        root().join(source)
+    };
+    let manifest_path = if source.is_file() {
+        source.clone()
+    } else {
+        source.join("manifest.json")
+    };
+    if !manifest_path.is_file() {
+        bail!("missing manifest.json at {}", manifest_path.display());
+    }
+    let package_dir = manifest_path.parent().unwrap_or(source.as_path());
+    if package_dir.join("SIGNATURE").is_file() {
+        platform_runtime::signing::verify_installed_dir(package_dir)
+            .map_err(|e| anyhow!("signature verification failed: {e}"))?;
+    }
+    let text = fs::read_to_string(&manifest_path)
+        .with_context(|| format!("reading {}", manifest_path.display()))?;
+    let value: serde_json::Value = serde_json::from_str(&text)
+        .with_context(|| format!("parsing {}", manifest_path.display()))?;
+    let pkg = platform_declarative::validate_package_value(&value)
+        .map_err(|err| anyhow!("invalid declarative package: {err}"))?;
+
+    let dest = declarative_root().join(&pkg.id);
+    if dest.exists() {
+        if !force {
+            bail!("{} already exists; pass --force to replace", dest.display());
+        }
+        fs::remove_dir_all(&dest)
+            .with_context(|| format!("removing existing {}", dest.display()))?;
+    }
+    fs::create_dir_all(&dest).with_context(|| format!("creating {}", dest.display()))?;
+    fs::write(dest.join("manifest.json"), serde_json::to_vec_pretty(&pkg)?)
+        .with_context(|| format!("writing {}", dest.join("manifest.json").display()))?;
+
+    let assets_src = manifest_path
+        .parent()
+        .map(|parent| parent.join("assets"))
+        .filter(|path| path.is_dir());
+    if let Some(assets_src) = assets_src {
+        copy_tree(&assets_src, &dest.join("assets"))?;
+    }
+
+    if enable {
+        let grants = serde_json::json!({
+            "enabled": true,
+            "granted_permissions": pkg.permissions,
+        });
+        fs::write(
+            dest.join("enabled.json"),
+            serde_json::to_vec_pretty(&grants)?,
+        )
+        .with_context(|| format!("writing {}", dest.join("enabled.json").display()))?;
+    }
+
+    println!(
+        "Installed declarative package `{}` v{} → {}",
+        pkg.id,
+        pkg.version,
+        dest.display()
+    );
+    if enable {
+        println!(
+            "Wrote enabled.json (grants {:?}); runtime sync will enable after migrate/boot.",
+            pkg.permissions
+        );
+    } else {
+        println!("Package is installed disabled; enable via API or --enable.");
+    }
+    Ok(())
+}
+
+fn remove_decl(args: &[String]) -> Result<()> {
+    let Some(id) = args.first() else {
+        bail!("usage: cargo xtask plugins remove-decl <id>");
+    };
+    let dest = declarative_root().join(id);
+    if !dest.exists() {
+        bail!(
+            "declarative package `{id}` is not installed at {}",
+            dest.display()
+        );
+    }
+    fs::remove_dir_all(&dest).with_context(|| format!("removing {}", dest.display()))?;
+    println!("Removed declarative package `{id}`");
+    Ok(())
+}
+
+fn wasm_root() -> PathBuf {
+    root().join("packages/wasm")
+}
+
+fn install_wasm(args: &[String]) -> Result<()> {
+    let mut force = false;
+    let mut enable = false;
+    let mut path_arg: Option<&str> = None;
+    for arg in args {
+        match arg.as_str() {
+            "--force" => force = true,
+            "--enable" => enable = true,
+            other if other.starts_with('-') => bail!("unknown flag `{other}`"),
+            other => {
+                if path_arg.is_some() {
+                    bail!("usage: cargo xtask plugins install-wasm <path> [--force] [--enable]");
+                }
+                path_arg = Some(other);
+            }
+        }
+    }
+    let Some(path_arg) = path_arg else {
+        bail!("usage: cargo xtask plugins install-wasm <path> [--force] [--enable]");
+    };
+    let source = Path::new(path_arg);
+    let source = if source.is_absolute() {
+        source.to_path_buf()
+    } else {
+        root().join(source)
+    };
+    let manifest_path = if source.is_file() {
+        source.clone()
+    } else {
+        source.join("manifest.json")
+    };
+    if !manifest_path.is_file() {
+        bail!("missing manifest.json at {}", manifest_path.display());
+    }
+    let text = fs::read_to_string(&manifest_path)
+        .with_context(|| format!("reading {}", manifest_path.display()))?;
+    let value: serde_json::Value = serde_json::from_str(&text)
+        .with_context(|| format!("parsing {}", manifest_path.display()))?;
+    let tier = value.get("tier").and_then(|v| v.as_str()).unwrap_or("");
+    if tier != "sandbox" {
+        bail!("sandbox package tier must be \"sandbox\" (got {tier:?})");
+    }
+    let package_dir = manifest_path.parent().unwrap_or(source.as_path());
+    if package_dir.join("SIGNATURE").is_file() {
+        platform_runtime::signing::verify_installed_dir(package_dir)
+            .map_err(|e| anyhow!("signature verification failed: {e}"))?;
+    }
+    let id = value
+        .get("id")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow!("manifest needs id"))?
+        .to_string();
+    let version = value
+        .get("version")
+        .and_then(|v| v.as_str())
+        .unwrap_or("0.1.0")
+        .to_string();
+    let permissions: Vec<String> = value
+        .get("permissions")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+
+    let dest = wasm_root().join(&id);
+    if dest.exists() {
+        if !force {
+            bail!("{} already exists; pass --force to replace", dest.display());
+        }
+        fs::remove_dir_all(&dest)
+            .with_context(|| format!("removing existing {}", dest.display()))?;
+    }
+    fs::create_dir_all(&dest).with_context(|| format!("creating {}", dest.display()))?;
+    fs::write(
+        dest.join("manifest.json"),
+        serde_json::to_vec_pretty(&value)?,
+    )
+    .with_context(|| format!("writing {}", dest.join("manifest.json").display()))?;
+
+    let wasm_src = manifest_path
+        .parent()
+        .map(|p| p.join("plugin.wasm"))
+        .filter(|p| p.is_file());
+    if let Some(wasm_src) = wasm_src {
+        fs::copy(&wasm_src, dest.join("plugin.wasm"))
+            .with_context(|| format!("copying {}", wasm_src.display()))?;
+    } else {
+        println!("note: no plugin.wasm — runtime uses the native gift guest for id=gift");
+    }
+
+    // Phase 10: optional sandboxed UI assets.
+    let ui_src = manifest_path.parent().map(|p| p.join("ui")).filter(|p| p.is_dir());
+    if let Some(ui_src) = ui_src {
+        let ui_dest = dest.join("ui");
+        copy_dir(&ui_src, &ui_dest)
+            .with_context(|| format!("copying UI from {}", ui_src.display()))?;
+    }
+
+    if enable {
+        let grants = serde_json::json!({
+            "enabled": true,
+            "granted_permissions": permissions,
+        });
+        fs::write(
+            dest.join("enabled.json"),
+            serde_json::to_vec_pretty(&grants)?,
+        )?;
+    }
+
+    println!(
+        "Installed sandbox package `{id}` v{version} → {}",
+        dest.display()
+    );
+    Ok(())
+}
+
+fn remove_wasm(args: &[String]) -> Result<()> {
+    let Some(id) = args.first() else {
+        bail!("usage: cargo xtask plugins remove-wasm <id>");
+    };
+    let dest = wasm_root().join(id);
+    if !dest.exists() {
+        bail!(
+            "sandbox package `{id}` is not installed at {}",
+            dest.display()
+        );
+    }
+    fs::remove_dir_all(&dest).with_context(|| format!("removing {}", dest.display()))?;
+    println!("Removed sandbox package `{id}`");
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -106,7 +442,7 @@ fn hash_package_content(crate_dir: &Path) -> Result<String> {
             .with_context(|| format!("reading {} for package checksum", absolute.display()))?;
         hasher.update(relative.as_bytes());
         hasher.update([0]);
-        hasher.update(&(bytes.len() as u64).to_le_bytes());
+        hasher.update((bytes.len() as u64).to_le_bytes());
         hasher.update(&bytes);
     }
     Ok(hex::encode(hasher.finalize()))
@@ -232,7 +568,11 @@ Commands:
   check                Fail if compose.rs is out of date (CI)
   list                 Print the compiled plugins, in dependency order
   install <path>       Copy a plugin crate in, wire it up and rebuild
+  install-decl <path>  Validate and install a Phase 7 declarative package (no code)
+  install-wasm <path>  Install a Phase 8 sandbox package (manifest + optional plugin.wasm)
   remove <id>          Unwire a plugin; keeps its data unless --purge
+  remove-decl <id>     Remove an installed declarative package from packages/declarative
+  remove-wasm <id>     Remove an installed sandbox package from packages/wasm
   new <id>             Scaffold a new plugin crate (--ui also scaffolds the Svelte descriptor)
   package <id>         Regenerate plugin.package.json checksum for an in-tree plugin
 
@@ -241,7 +581,8 @@ Flags:
   --keep-source        On remove, leave the crate on disk but stop composing it
   --purge              On remove, run uninstall.sql and delete bookkeeping rows
   --embedded           On purge, use the desktop till's bundled database
-  --ui                 On new, add a UI descriptor and a placeholder screen"
+  --ui                 On new, add a UI descriptor and a placeholder screen
+  --enable             On install-decl/install-wasm, write enabled.json grants"
     );
 }
 
@@ -300,7 +641,7 @@ fn render(plugins: &[PluginCrate]) -> String {
     out.push_str("// Source of truth: the `plugin-*` entries in crates/shop-api/Cargo.toml.\n\n");
     out.push_str("use std::sync::Arc;\n\n");
     out.push_str("use platform_kernel::plugin::Plugin;\n\n");
-    out.push_str("pub fn plugins() -> Vec<Arc<dyn Plugin>> {\n    #[allow(unused_mut)]\n    let mut plugins: Vec<Arc<dyn Plugin>> = Vec::new();\n");
+    out.push_str("#[allow(clippy::vec_init_then_push)]\npub fn plugins() -> Vec<Arc<dyn Plugin>> {\n    #[allow(unused_mut)]\n    let mut plugins: Vec<Arc<dyn Plugin>> = Vec::new();\n");
     for plugin in plugins {
         out.push_str(&format!(
             "    #[cfg(feature = \"{}\")]\n    plugins.push({}::plugin());\n",
@@ -381,11 +722,7 @@ fn check() -> Result<()> {
     let manifest_path = root().join("target/plugin-manifests.json");
     fs::create_dir_all(manifest_path.parent().expect("target directory"))?;
     fs::write(&manifest_path, serde_json::to_vec_pretty(&manifests)?)?;
-    run(
-        "node",
-        &["scripts/codegen-plugin-ui.mjs"],
-        &root(),
-    )?;
+    run("node", &["scripts/codegen-plugin-ui.mjs"], &root())?;
     run(
         "node",
         &[
@@ -399,13 +736,25 @@ fn check() -> Result<()> {
 }
 
 fn compiled_manifests() -> Result<Vec<serde_json::Value>> {
+    // Validate against the full opt-in set so soft-removed packs still have a consistent catalog.
     let output = Command::new("cargo")
-        .args(["run", "-q", "-p", "shop-api", "--", "--list-plugins-json"])
+        .args([
+            "run",
+            "-q",
+            "-p",
+            "shop-api",
+            "--no-default-features",
+            "--features",
+            "plugins-all",
+            "--",
+            "--list-plugins-json",
+        ])
         .current_dir(root())
         .output()
         .context("reading compiled plugin manifests")?;
     if !output.status.success() {
-        bail!("could not build the plugin catalog to validate dependencies");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        bail!("could not build the plugin catalog to validate dependencies: {stderr}");
     }
     Ok(serde_json::from_slice(&output.stdout)?)
 }
@@ -971,6 +1320,54 @@ fn copy_tree(source: &Path, destination: &Path) -> Result<()> {
     Ok(())
 }
 
+fn run(program: &str, args: &[&str], cwd: &Path) -> Result<()> {
+    println!("$ {program} {}", args.join(" "));
+    let status = Command::new(program)
+        .args(args)
+        .current_dir(cwd)
+        .status()
+        .with_context(|| format!("could not start `{program}`"))?;
+    if !status.success() {
+        bail!("`{program} {}` failed ({status})", args.join(" "));
+    }
+    Ok(())
+}
+
+fn npm() -> &'static str {
+    if cfg!(windows) {
+        "npm.cmd"
+    } else {
+        "npm"
+    }
+}
+
+fn pascal_case(id: &str) -> String {
+    id.split('_')
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect()
+}
+
+fn title_case(id: &str) -> String {
+    id.replace('_', " ")
+        .split_whitespace()
+        .map(|word| {
+            let mut chars = word.chars();
+            match chars.next() {
+                Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[cfg(test)]
 mod transaction_tests {
     use super::*;
@@ -1108,7 +1505,10 @@ pub fn plugin() -> Arc<dyn Plugin> {
         let plugin_dir = super::root().join("crates/plugins/xtaskfault");
         let compose_before = fs::read_to_string(super::compose_path()).unwrap_or_default();
         let manifest_before = fs::read_to_string(super::shop_api_manifest()).unwrap();
-        assert!(!plugin_dir.exists(), "xtaskfault must not already be installed");
+        assert!(
+            !plugin_dir.exists(),
+            "xtaskfault must not already be installed"
+        );
 
         std::env::set_var("CHASKA_XTASK_FAIL_AT", "after-sync");
         let result = super::install(&[fixture.to_string_lossy().into_owned()]);
@@ -1131,52 +1531,4 @@ pub fn plugin() -> Arc<dyn Plugin> {
             "shop-api Cargo.toml must be restored"
         );
     }
-}
-
-fn run(program: &str, args: &[&str], cwd: &Path) -> Result<()> {
-    println!("$ {program} {}", args.join(" "));
-    let status = Command::new(program)
-        .args(args)
-        .current_dir(cwd)
-        .status()
-        .with_context(|| format!("could not start `{program}`"))?;
-    if !status.success() {
-        bail!("`{program} {}` failed ({status})", args.join(" "));
-    }
-    Ok(())
-}
-
-fn npm() -> &'static str {
-    if cfg!(windows) {
-        "npm.cmd"
-    } else {
-        "npm"
-    }
-}
-
-fn pascal_case(id: &str) -> String {
-    id.split('_')
-        .filter(|part| !part.is_empty())
-        .map(|part| {
-            let mut chars = part.chars();
-            match chars.next() {
-                Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
-                None => String::new(),
-            }
-        })
-        .collect()
-}
-
-fn title_case(id: &str) -> String {
-    id.replace('_', " ")
-        .split_whitespace()
-        .map(|word| {
-            let mut chars = word.chars();
-            match chars.next() {
-                Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
-                None => String::new(),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
 }

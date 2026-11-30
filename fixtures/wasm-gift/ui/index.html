@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Gift sandbox UI</title>
+    <style>
+      body {
+        font-family: system-ui, sans-serif;
+        margin: 1rem;
+        color: #111;
+        background: #f7f7f5;
+      }
+      button {
+        margin-top: 0.75rem;
+      }
+      pre {
+        background: #fff;
+        padding: 0.75rem;
+        border-radius: 0.4rem;
+        overflow: auto;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Gift (sandbox UI)</h1>
+    <p>Loaded in an iframe via the Phase 10 postMessage SDK.</p>
+    <button id="load" type="button">Load cards + settings</button>
+    <pre id="out">…</pre>
+    <script src="/plugin-sdk/chaska-ui.js"></script>
+    <script>
+      const out = document.getElementById('out')
+      document.getElementById('load').onclick = async () => {
+        try {
+          await ChaskaUI.log('info', 'gift ui load')
+          const [cards, settings] = await Promise.all([
+            ChaskaUI.entities.list('gift_cards'),
+            ChaskaUI.settings.get(),
+          ])
+          const count = Array.isArray(cards) ? cards.length : 0
+          out.textContent = JSON.stringify({ card_count: count, cards: cards, settings: settings }, null, 2)
+        } catch (err) {
+          out.textContent = String(err && err.message ? err.message : err)
+        }
+      }
+    </script>
+  </body>
+</html>

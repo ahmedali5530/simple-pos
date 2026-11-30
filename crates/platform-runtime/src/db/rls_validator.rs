@@ -5,6 +5,8 @@ const GLOBAL_ALLOWLIST: &[&str] = &[
     "_sqlx_migrations",
     "platform_migrations",
     "platform_permissions",
+    // Phase 9: cluster-wide registry of provisioned plugin schemas/roles.
+    "plugin_data_schemas",
 ];
 
 const CORE_SECURITY_DEFINER: &[&str] = &[

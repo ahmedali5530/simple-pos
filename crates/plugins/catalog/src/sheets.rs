@@ -338,10 +338,7 @@ pub async fn import_items(
     let option_range = named_range(&mut book, "Options")?;
     let mut errors = Vec::new();
     let item_rows = read_rows(&items_range);
-    let option_rows = option_range
-        .as_ref()
-        .map(|range| read_rows(range))
-        .unwrap_or_default();
+    let option_rows = option_range.as_ref().map(read_rows).unwrap_or_default();
     if item_rows.len() > MAX_ROWS || option_rows.len() > MAX_ROWS {
         return Err(AppError::BadRequest(
             "A sheet can hold up to 5000 rows.".into(),

@@ -108,6 +108,9 @@ mod tests {
         assert!(manifest.consents.disable.is_some());
         assert_eq!(manifest.settings_pages.len(), 1);
         assert_eq!(manifest.report_pages.len(), 1);
-        assert!(manifest.events_consumed.iter().any(|e| e == "sales.bill_posted"));
+        assert!(manifest
+            .events_consumed
+            .iter()
+            .any(|e| e == "sales.bill_posted"));
     }
 }

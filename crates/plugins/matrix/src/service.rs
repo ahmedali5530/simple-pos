@@ -221,12 +221,11 @@ pub async fn generate(tx: &mut TenantTx<'_>, item_id: i32) -> Result<Value, AppE
     .ok_or_else(|| AppError::NotFound("That item is no longer in the catalog.".into()))?;
     let (_parent_name, parent_rate, parent_cost) = parent;
 
-    let prefix: String = sqlx::query_scalar(
-        "SELECT barcode_prefix FROM matrix_items WHERE item_id = $1",
-    )
-    .bind(item_id)
-    .fetch_one(tx.conn())
-    .await?;
+    let prefix: String =
+        sqlx::query_scalar("SELECT barcode_prefix FROM matrix_items WHERE item_id = $1")
+            .bind(item_id)
+            .fetch_one(tx.conn())
+            .await?;
 
     let combos = cartesian(&groups);
     if combos.len() > 2_000 {
@@ -401,7 +400,9 @@ pub async fn patch_sku(
 
     if let Some(rate) = body.rate {
         if rate < 1 {
-            return Err(AppError::BadRequest("Enter a sale rate of at least 1.".into()));
+            return Err(AppError::BadRequest(
+                "Enter a sale rate of at least 1.".into(),
+            ));
         }
         sqlx::query("UPDATE item_variants SET rate = $2 WHERE id = $1")
             .bind(variant_id)
@@ -513,7 +514,7 @@ pub async fn adjust_sku(
                 "Enter the total amount for this purchase.".into(),
             ));
         };
-        if total < 0 || total > 1_000_000_000 {
+        if !(0..=1_000_000_000).contains(&total) {
             return Err(AppError::BadRequest(
                 "Enter a purchase total the till can store.".into(),
             ));
@@ -584,10 +585,7 @@ fn sku_json(row: SkuRow) -> Value {
     })
 }
 
-async fn load_skus(
-    tx: &mut TenantTx<'_>,
-    item_id: Option<i32>,
-) -> Result<Vec<SkuRow>, AppError> {
+async fn load_skus(tx: &mut TenantTx<'_>, item_id: Option<i32>) -> Result<Vec<SkuRow>, AppError> {
     let rows = sqlx::query_as::<_, SkuRow>(
         r#"
         SELECT
@@ -727,14 +725,10 @@ fn validate_groups(groups: &[GroupInput]) -> Result<(), AppError> {
         for value in &group.values {
             let text = value.value.trim();
             if text.is_empty() {
-                return Err(AppError::BadRequest(format!(
-                    "Enter a value for {name}."
-                )));
+                return Err(AppError::BadRequest(format!("Enter a value for {name}.")));
             }
             if text.chars().count() > 40 {
-                return Err(AppError::BadRequest(
-                    "Keep values to 40 characters.".into(),
-                ));
+                return Err(AppError::BadRequest("Keep values to 40 characters.".into()));
             }
             if !values.insert(text.to_ascii_lowercase()) {
                 return Err(AppError::BadRequest(format!(

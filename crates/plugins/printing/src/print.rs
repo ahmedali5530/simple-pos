@@ -117,8 +117,8 @@ pub async fn print_product_mix(
         .iter()
         .map(|line| MixSlipLine {
             name: line.name.clone(),
-            qty_in: line.qty_in as i64,
-            qty_out: line.qty_out as i64,
+            qty_in: line.qty_in,
+            qty_out: line.qty_out,
         })
         .collect::<Vec<_>>();
     let bytes = build_mix_slip(
@@ -351,11 +351,11 @@ fn send_cups(bytes: &[u8]) -> Result<(), String> {
     if finished.success() {
         Ok(())
     } else {
-        Err(stderr
-            .trim()
-            .is_empty()
-            .then(|| "The USB printer did not accept the receipt.".to_string())
-            .unwrap_or_else(|| stderr.trim().to_string()))
+        Err(if stderr.trim().is_empty() {
+            "The USB printer did not accept the receipt.".to_string()
+        } else {
+            stderr.trim().to_string()
+        })
     }
 }
 
@@ -839,9 +839,9 @@ mod tests {
                 .any(|chunk| chunk == b"\x1d\x28\x6b\x03\x00\x31\x51\x30"),
             "expected ESC/POS QR print command"
         );
-        assert!(bytes.windows(b"https://verify.example/INV-9".len()).any(|chunk| {
-            chunk == b"https://verify.example/INV-9"
-        }));
+        assert!(bytes
+            .windows(b"https://verify.example/INV-9".len())
+            .any(|chunk| { chunk == b"https://verify.example/INV-9" }));
     }
 
     #[test]

@@ -21,8 +21,8 @@ pub use error::{AppError, ErrorBody};
 pub use event::{DomainEvent, EventEnvelope, EventHandler};
 pub use events::PluginEvents;
 pub use manifest::{
-    Dependency, ManifestError, NavItem, PageDecl, PluginConsents, PluginId, PluginManifest, ReportPage,
-    SettingsPage, SlotDecl, SwitchConsent,
+    Dependency, ManifestError, NavItem, PageDecl, PluginConsents, PluginId, PluginManifest,
+    ReportPage, SettingsPage, SlotDecl, SwitchConsent,
 };
 pub use migrate::Migration;
 pub use permission::Permission;

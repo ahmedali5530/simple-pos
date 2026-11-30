@@ -143,11 +143,12 @@ async fn probe(platform: &Platform, tenant_id: TenantId, permissions: Vec<String
 async fn disable_keeps_the_row_and_writes_an_audit_entry() {
     let platform = boot().await;
     let tenant_id = fresh_tenant(&platform).await;
-    let before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM stock_movements WHERE tenant_id = $1")
-        .bind(tenant_id.as_uuid())
-        .fetch_one(platform.migration_pool())
-        .await
-        .unwrap();
+    let before: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM stock_movements WHERE tenant_id = $1")
+            .bind(tenant_id.as_uuid())
+            .fetch_one(platform.migration_pool())
+            .await
+            .unwrap();
 
     // Disable dependents before their dependency: reports and cash require pos,
     // and pos now requires inventory.
@@ -168,11 +169,12 @@ async fn disable_keeps_the_row_and_writes_an_audit_entry() {
     .unwrap();
     assert!(!enabled, "disabling must keep the plugin row");
 
-    let after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM stock_movements WHERE tenant_id = $1")
-        .bind(tenant_id.as_uuid())
-        .fetch_one(platform.migration_pool())
-        .await
-        .unwrap();
+    let after: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM stock_movements WHERE tenant_id = $1")
+            .bind(tenant_id.as_uuid())
+            .fetch_one(platform.migration_pool())
+            .await
+            .unwrap();
     assert_eq!(before, after, "disabling must not delete plugin data");
 
     let audits: i64 = sqlx::query_scalar(
@@ -248,7 +250,10 @@ async fn cannot_enable_a_plugin_whose_dependency_is_disabled() {
 async fn route_follows_enablement_and_permission() {
     let platform = boot().await;
     let tenant_id = fresh_tenant(&platform).await;
-    assert_eq!(probe(&platform, tenant_id, vec!["*".into()]).await, StatusCode::OK);
+    assert_eq!(
+        probe(&platform, tenant_id, vec!["*".into()]).await,
+        StatusCode::OK
+    );
     assert_eq!(
         probe(&platform, tenant_id, vec!["catalog.read".into()]).await,
         StatusCode::FORBIDDEN
@@ -267,7 +272,10 @@ async fn route_follows_enablement_and_permission() {
         .set_enabled(tenant_id, Actor::system(), "probe", true)
         .await
         .unwrap();
-    assert_eq!(probe(&platform, tenant_id, vec!["probe.read".into()]).await, StatusCode::OK);
+    assert_eq!(
+        probe(&platform, tenant_id, vec!["probe.read".into()]).await,
+        StatusCode::OK
+    );
 }
 
 #[tokio::test]
@@ -280,8 +288,14 @@ async fn disabling_one_tenant_does_not_disable_another() {
         .set_enabled(tenant_b, Actor::system(), "probe", false)
         .await
         .unwrap();
-    assert_eq!(probe(&platform, tenant_a, vec!["*".into()]).await, StatusCode::OK);
-    assert_eq!(probe(&platform, tenant_b, vec!["*".into()]).await, StatusCode::NOT_FOUND);
+    assert_eq!(
+        probe(&platform, tenant_a, vec!["*".into()]).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        probe(&platform, tenant_b, vec!["*".into()]).await,
+        StatusCode::NOT_FOUND
+    );
 }
 
 #[tokio::test]
@@ -297,9 +311,10 @@ async fn a_plugin_added_to_an_existing_tenant_starts_disabled() {
         .await
         .unwrap();
 
-    let added = PluginStateStore::install_missing(platform.runtime_pool(), tenant_id, &platform.catalog)
-        .await
-        .unwrap();
+    let added =
+        PluginStateStore::install_missing(platform.runtime_pool(), tenant_id, &platform.catalog)
+            .await
+            .unwrap();
     assert_eq!(added.len(), 1, "only the missing plugin is inserted");
 
     let (enabled,): (bool,) = sqlx::query_as(
@@ -309,7 +324,10 @@ async fn a_plugin_added_to_an_existing_tenant_starts_disabled() {
     .fetch_one(platform.migration_pool())
     .await
     .unwrap();
-    assert!(!enabled, "a plugin added later must not go live without consent");
+    assert!(
+        !enabled,
+        "a plugin added later must not go live without consent"
+    );
 }
 
 #[tokio::test]
@@ -411,7 +429,12 @@ async fn core_settings_work_without_catalog_or_pos() {
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
         .unwrap();
-    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&bytes));
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
     let saved: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(saved["shop_name"], "Independent Shop");
     assert_eq!(saved["bill_prefix"], "CORE");
@@ -432,9 +455,10 @@ async fn upgrade_adopts_the_compiled_version_but_refuses_a_downgrade() {
     .await
     .unwrap();
 
-    let adopted = PluginStateStore::adopt_versions(platform.runtime_pool(), tenant_id, &platform.catalog)
-        .await
-        .unwrap();
+    let adopted =
+        PluginStateStore::adopt_versions(platform.runtime_pool(), tenant_id, &platform.catalog)
+            .await
+            .unwrap();
     assert!(
         adopted
             .iter()
@@ -459,9 +483,10 @@ async fn upgrade_adopts_the_compiled_version_but_refuses_a_downgrade() {
     .await
     .unwrap();
 
-    let adopted = PluginStateStore::adopt_versions(platform.runtime_pool(), tenant_id, &platform.catalog)
-        .await
-        .unwrap();
+    let adopted =
+        PluginStateStore::adopt_versions(platform.runtime_pool(), tenant_id, &platform.catalog)
+            .await
+            .unwrap();
     assert!(
         adopted.iter().all(|(plugin, _, _)| plugin != "probe"),
         "a downgrade must not be adopted"
@@ -489,9 +514,10 @@ async fn permission_sync_is_idempotent() {
         .await
         .unwrap();
     assert_eq!(before, after);
-    let owner: String = sqlx::query_scalar("SELECT plugin_id FROM platform_permissions WHERE name = 'probe.read'")
-        .fetch_one(again.migration_pool())
-        .await
-        .unwrap();
+    let owner: String =
+        sqlx::query_scalar("SELECT plugin_id FROM platform_permissions WHERE name = 'probe.read'")
+            .fetch_one(again.migration_pool())
+            .await
+            .unwrap();
     assert_eq!(owner, "probe");
 }

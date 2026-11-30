@@ -52,12 +52,22 @@ impl TenantDb {
         &self.0.actor
     }
 
+    pub fn tenant_id(&self) -> TenantId {
+        self.0.tenant_id
+    }
+
     pub fn provider<T: Send + Sync + 'static>(&self) -> Option<std::sync::Arc<T>> {
         self.0.contracts.get::<T>(&self.0.enabled_plugins)
     }
 
     pub async fn begin(&self, read_only: bool) -> Result<TenantTx<'_>, AppError> {
-        TenantTx::begin_with(&self.0.pool, self.0.tenant_id, self.0.actor.clone(), read_only).await
+        TenantTx::begin_with(
+            &self.0.pool,
+            self.0.tenant_id,
+            self.0.actor.clone(),
+            read_only,
+        )
+        .await
     }
 }
 
@@ -142,7 +152,12 @@ impl PluginRoutes {
         }
     }
 
-    pub fn get<H, T>(&mut self, path: &str, handler: H, permission: &str) -> Result<(), RegistrationError>
+    pub fn get<H, T>(
+        &mut self,
+        path: &str,
+        handler: H,
+        permission: &str,
+    ) -> Result<(), RegistrationError>
     where
         H: Handler<T, ()>,
         T: 'static,
@@ -150,7 +165,12 @@ impl PluginRoutes {
         self.add(Method::GET, path, get(handler), permission)
     }
 
-    pub fn post<H, T>(&mut self, path: &str, handler: H, permission: &str) -> Result<(), RegistrationError>
+    pub fn post<H, T>(
+        &mut self,
+        path: &str,
+        handler: H,
+        permission: &str,
+    ) -> Result<(), RegistrationError>
     where
         H: Handler<T, ()>,
         T: 'static,
@@ -158,7 +178,12 @@ impl PluginRoutes {
         self.add(Method::POST, path, post(handler), permission)
     }
 
-    pub fn put<H, T>(&mut self, path: &str, handler: H, permission: &str) -> Result<(), RegistrationError>
+    pub fn put<H, T>(
+        &mut self,
+        path: &str,
+        handler: H,
+        permission: &str,
+    ) -> Result<(), RegistrationError>
     where
         H: Handler<T, ()>,
         T: 'static,
@@ -166,7 +191,12 @@ impl PluginRoutes {
         self.add(Method::PUT, path, put(handler), permission)
     }
 
-    pub fn delete<H, T>(&mut self, path: &str, handler: H, permission: &str) -> Result<(), RegistrationError>
+    pub fn delete<H, T>(
+        &mut self,
+        path: &str,
+        handler: H,
+        permission: &str,
+    ) -> Result<(), RegistrationError>
     where
         H: Handler<T, ()>,
         T: 'static,
@@ -222,7 +252,8 @@ pub fn path_matches(template: &str, path: &str) -> bool {
         return false;
     }
     template.iter().zip(path).all(|(expected, actual)| {
-        (expected.starts_with('{') && expected.ends_with('}') && expected.len() > 2) || *expected == actual
+        (expected.starts_with('{') && expected.ends_with('}') && expected.len() > 2)
+            || *expected == actual
     })
 }
 
@@ -274,8 +305,14 @@ mod tests {
 
     #[test]
     fn path_template_matches_params_only() {
-        assert!(path_matches("/api/v1/catalog/items/{id}", "/api/v1/catalog/items/4"));
-        assert!(!path_matches("/api/v1/catalog/items/{id}", "/api/v1/other/items/4"));
+        assert!(path_matches(
+            "/api/v1/catalog/items/{id}",
+            "/api/v1/catalog/items/4"
+        ));
+        assert!(!path_matches(
+            "/api/v1/catalog/items/{id}",
+            "/api/v1/other/items/4"
+        ));
     }
 
     #[tokio::test]
@@ -286,6 +323,9 @@ mod tests {
             .body(request)
             .unwrap();
         let response = super::reject_without_handle(request).await;
-        assert_eq!(response.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR
+        );
     }
 }

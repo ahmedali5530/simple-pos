@@ -95,7 +95,9 @@ impl Plugin for PosPlugin {
         registrar.provide(Arc::new(SalesReceiptProvider(Arc::new(
             PgSalesReceiptQuery,
         ))));
-        let catalog = registrar.get::<CatalogApi>().map(|api| api.as_ref().clone());
+        let catalog = registrar
+            .get::<CatalogApi>()
+            .map(|api| api.as_ref().clone());
         registrar.provide(Arc::new(SalesReportingProvider(Arc::new(
             PgSalesReporting { catalog },
         ))));

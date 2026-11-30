@@ -176,13 +176,13 @@ async fn export_sales_xlsx(
     let sheet = workbook.add_worksheet();
     sheet.set_name("Sales").sheet()?;
     sheet
-        .write_string(0, 0, &format!("Sales report — {}", report.range_label))
+        .write_string(0, 0, format!("Sales report — {}", report.range_label))
         .sheet()?;
     sheet
         .write_string(
             1,
             0,
-            &format!(
+            format!(
                 "Total {} · Profit {} · Bills {}",
                 money_major(report.total),
                 money_cost(report.profit),
@@ -192,14 +192,7 @@ async fn export_sales_xlsx(
         .sheet()?;
 
     let headers = [
-        "Bill #",
-        "When",
-        "Head",
-        "Cashier",
-        "Customer",
-        "Items",
-        "Total",
-        "Profit",
+        "Bill #", "When", "Head", "Cashier", "Customer", "Items", "Total", "Profit",
     ];
     for (col, name) in headers.iter().enumerate() {
         sheet
@@ -211,7 +204,7 @@ async fn export_sales_xlsx(
         let profit = i64::from(bill.total) * 100 - bill.cost;
         sheet.write_string(row, 0, &bill.bill_no).sheet()?;
         sheet
-            .write_string(row, 1, &clock_label(&bill.created_at))
+            .write_string(row, 1, clock_label(&bill.created_at))
             .sheet()?;
         sheet.write_string(row, 2, &bill.short_name).sheet()?;
         sheet
@@ -220,9 +213,9 @@ async fn export_sales_xlsx(
         sheet
             .write_string(row, 4, bill.customer.as_deref().unwrap_or(""))
             .sheet()?;
-        sheet.write_string(row, 5, &line_summary(bill)).sheet()?;
+        sheet.write_string(row, 5, line_summary(bill)).sheet()?;
         sheet.write_number(row, 6, bill.total as f64).sheet()?;
-        sheet.write_string(row, 7, &money_cost(profit)).sheet()?;
+        sheet.write_string(row, 7, money_cost(profit)).sheet()?;
     }
     sheet.set_freeze_panes(4, 0).sheet()?;
     set_widths(sheet, &[14.0, 18.0, 12.0, 16.0, 18.0, 40.0, 12.0, 12.0])?;
@@ -242,13 +235,13 @@ async fn export_ledger_xlsx(
     let sheet = workbook.add_worksheet();
     sheet.set_name("Ledger").sheet()?;
     sheet
-        .write_string(0, 0, &format!("Stock ledger — {}", report.range_label))
+        .write_string(0, 0, format!("Stock ledger — {}", report.range_label))
         .sheet()?;
     sheet
         .write_string(
             1,
             0,
-            &format!(
+            format!(
                 "On hand {} · Valuation {}",
                 report.stock_units,
                 money_cost(report.stock_value)
@@ -264,7 +257,7 @@ async fn export_ledger_xlsx(
     for (index, move_row) in report.movements.iter().enumerate() {
         let row = (index + 4) as u32;
         sheet
-            .write_string(row, 0, &clock_label(&move_row.created_at))
+            .write_string(row, 0, clock_label(&move_row.created_at))
             .sheet()?;
         sheet.write_string(row, 1, &move_row.item_name).sheet()?;
         sheet.write_string(row, 2, &move_row.section_name).sheet()?;
@@ -301,7 +294,7 @@ async fn export_mix_xlsx(
     let sheet = workbook.add_worksheet();
     sheet.set_name("Product mix").sheet()?;
     sheet
-        .write_string(0, 0, &format!("Product mix — {}", report.range_label))
+        .write_string(0, 0, format!("Product mix — {}", report.range_label))
         .sheet()?;
     let headers = ["Item", "Barcode", "Head", "Opening", "In", "Out", "Net"];
     for (col, name) in headers.iter().enumerate() {

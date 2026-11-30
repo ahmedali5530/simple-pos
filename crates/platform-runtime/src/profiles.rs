@@ -9,7 +9,8 @@ struct ProfileFile {
 }
 
 pub fn from_json(text: &str) -> Result<Vec<String>, AppError> {
-    let file: ProfileFile = serde_json::from_str(text).map_err(|err| AppError::BadRequest(err.to_string()))?;
+    let file: ProfileFile =
+        serde_json::from_str(text).map_err(|err| AppError::BadRequest(err.to_string()))?;
     Ok(file.plugins)
 }
 

@@ -1,8 +1,11 @@
+use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use axum::{
     extract::{Path, Request, State},
-    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
+    http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
     middleware::{from_fn_with_state, Next},
     response::{AppendHeaders, IntoResponse, Response},
     routing::{get, post, put},
@@ -10,12 +13,18 @@ use axum::{
 };
 use platform_kernel::error::{AppError, ErrorBody};
 use sqlx::PgPool;
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::cors::CorsLayer;
+
+/// Session cookie Max-Age matches identity login expiry (30 days).
+const SESSION_MAX_AGE_SECS: i64 = 30 * 24 * 60 * 60;
+const LOGIN_RATE_LIMIT: u32 = 5;
+const LOGIN_RATE_WINDOW: Duration = Duration::from_secs(5 * 60);
 
 #[cfg(feature = "bundle")]
 mod embedded;
 
 mod compose;
+mod platform_phase;
 
 #[cfg(feature = "web")]
 #[derive(rust_embed::RustEmbed)]
@@ -26,17 +35,128 @@ struct TillAssets;
 struct AppState {
     pool: PgPool,
     /// Platform gateway and manifests (optional until boot completes).
-    platform: Option<std::sync::Arc<PlatformState>>,
+    platform: Option<Arc<PlatformState>>,
+    login_limiter: Arc<LoginLimiter>,
 }
 
 #[derive(Clone)]
 struct PlatformState {
-    gateway: std::sync::Arc<tokio::sync::Mutex<platform_runtime::CapabilityGateway>>,
-    catalog: std::sync::Arc<platform_kernel::registry::PluginCatalog>,
+    gateway: Arc<platform_runtime::CapabilityGateway>,
+    catalog: Arc<platform_kernel::registry::PluginCatalog>,
     lifecycle: platform_runtime::PluginLifecycle,
-    enabled: std::sync::Arc<platform_runtime::EnabledPlugins>,
+    enabled: Arc<platform_runtime::EnabledPlugins>,
     plugin_router: axum::Router,
+    /// Owner/admin pool for Phase 9 schema/role provision.
+    migration_pool: sqlx::PgPool,
     _stop: Option<tokio::sync::watch::Sender<bool>>,
+}
+
+#[derive(Default)]
+struct LoginLimiter {
+    inner: Mutex<HashMap<String, (u32, Instant)>>,
+}
+
+impl LoginLimiter {
+    fn key(client: &str, username: &str) -> String {
+        format!("{client}\0{}", username.trim().to_ascii_lowercase())
+    }
+
+    fn check(&self, client: &str, username: &str) -> Result<(), AppError> {
+        let mut map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        map.retain(|_, (_, started)| now.duration_since(*started) < LOGIN_RATE_WINDOW);
+        let key = Self::key(client, username);
+        if let Some((count, _)) = map.get(&key) {
+            if *count >= LOGIN_RATE_LIMIT {
+                return Err(AppError::TooManyRequests(
+                    "Too many sign-in attempts. Try again in a few minutes.".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn fail(&self, client: &str, username: &str) {
+        let mut map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        let key = Self::key(client, username);
+        let entry = map.entry(key).or_insert((0, now));
+        if now.duration_since(entry.1) >= LOGIN_RATE_WINDOW {
+            *entry = (1, now);
+        } else {
+            entry.0 = entry.0.saturating_add(1);
+        }
+    }
+
+    fn clear(&self, client: &str, username: &str) {
+        let mut map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        map.remove(&Self::key(client, username));
+    }
+}
+
+fn client_key(headers: &HeaderMap) -> String {
+    headers
+        .get("x-forwarded-for")
+        .or_else(|| headers.get("x-real-ip"))
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(',').next())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("local")
+        .to_string()
+}
+
+fn cookie_secure(headers: &HeaderMap) -> bool {
+    if std::env::var("CHASKA_COOKIE_SECURE").ok().as_deref() == Some("1") {
+        return true;
+    }
+    if std::env::var("CHASKA_ENV").ok().as_deref() == Some("production") {
+        return true;
+    }
+    headers
+        .get("x-forwarded-proto")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.eq_ignore_ascii_case("https"))
+}
+
+fn cors_layer() -> CorsLayer {
+    let production = std::env::var("CHASKA_ENV").ok().as_deref() == Some("production");
+    let origins: Vec<HeaderValue> = match std::env::var("CHASKA_CORS_ORIGINS") {
+        Ok(raw) if !raw.trim().is_empty() => raw
+            .split(',')
+            .filter_map(|part| HeaderValue::from_str(part.trim()).ok())
+            .collect(),
+        _ if production => {
+            tracing::error!("CHASKA_CORS_ORIGINS is required when CHASKA_ENV=production");
+            Vec::new()
+        }
+        _ => [
+            "http://127.0.0.1:1420",
+            "http://localhost:1420",
+            "http://127.0.0.1:8787",
+            "http://localhost:8787",
+        ]
+        .into_iter()
+        .filter_map(|origin| HeaderValue::from_str(origin).ok())
+        .collect(),
+    };
+    CorsLayer::new()
+        .allow_origin(origins)
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers([
+            header::AUTHORIZATION,
+            header::CONTENT_TYPE,
+            header::COOKIE,
+            header::ACCEPT,
+            HeaderName::from_static("idempotency-key"),
+        ])
+        .allow_credentials(true)
 }
 
 pub struct Till {
@@ -423,6 +543,7 @@ async fn boot_platform(database_url: &str) -> Option<std::sync::Arc<PlatformStat
     .await
     {
         Ok(platform) => {
+            let migration_pool = platform.migration_pool().clone();
             let platform_runtime::Platform {
                 gateway,
                 catalog,
@@ -447,16 +568,17 @@ async fn boot_platform(database_url: &str) -> Option<std::sync::Arc<PlatformStat
                 ))
             };
             Some(Arc::new(PlatformState {
-                gateway: Arc::new(tokio::sync::Mutex::new(gateway)),
+                gateway: Arc::new(gateway),
                 catalog,
                 lifecycle,
                 enabled,
                 plugin_router,
+                migration_pool,
                 _stop: stop_dispatcher,
             }))
         }
         Err(err) => {
-            tracing::warn!(error = %err, "platform boot skipped; legacy API only");
+            tracing::error!(error = %err, "platform boot failed");
             None
         }
     }
@@ -482,12 +604,11 @@ fn build_router_inner(pool: PgPool, platform: Option<std::sync::Arc<PlatformStat
     let state = AppState {
         pool: pool.clone(),
         platform,
+        login_limiter: Arc::new(LoginLimiter::default()),
     };
-    Router::new()
-        .route("/api/login", post(post_login))
+    let authenticated = Router::new()
         .route("/api/logout", post(post_logout))
         .route("/api/session", get(get_session))
-        .route("/api/v1/identity/login", post(post_identity_login))
         .route("/api/v1/identity/logout", post(post_identity_logout))
         .route(
             "/api/v1/platform/settings/{plugin_id}",
@@ -500,6 +621,64 @@ fn build_router_inner(pool: PgPool, platform: Option<std::sync::Arc<PlatformStat
         .route("/api/v1/platform/manifest", get(get_platform_manifest))
         .route("/api/v1/platform/tokens", post(post_platform_token))
         .route("/api/v1/platform/plugins/{id}", put(put_platform_plugin))
+        .route(
+            "/api/v1/platform/declarative/{id}",
+            put(put_platform_declarative),
+        )
+        .route("/api/v1/platform/sandbox/{id}", put(put_platform_sandbox))
+        .route(
+            "/api/v1/platform/kv/{plugin_id}/{key}",
+            get(get_plugin_kv).put(put_plugin_kv).delete(delete_plugin_kv),
+        )
+        .route(
+            "/api/v1/platform/entities/{plugin_id}/{entity}",
+            get(platform_phase::list_plugin_entities).put(platform_phase::upsert_plugin_entity),
+        )
+        .route(
+            "/api/v1/platform/entities/{plugin_id}/{entity}/{id}",
+            get(platform_phase::get_plugin_entity).delete(platform_phase::delete_plugin_entity),
+        )
+        .route(
+            "/api/v1/platform/registry",
+            get(platform_phase::get_platform_registry),
+        )
+        .route(
+            "/api/v1/platform/registry/install",
+            post(platform_phase::post_platform_registry_install),
+        )
+        .route(
+            "/api/v1/platform/builder/context",
+            get(platform_phase::get_builder_context),
+        )
+        .route(
+            "/api/v1/platform/builder/drafts",
+            get(platform_phase::get_builder_drafts),
+        )
+        .route(
+            "/api/v1/platform/builder/drafts/{source}/{id}",
+            get(platform_phase::get_builder_draft)
+                .delete(platform_phase::delete_builder_draft),
+        )
+        .route(
+            "/api/v1/platform/builder/complete",
+            post(platform_phase::post_builder_complete),
+        )
+        .route(
+            "/api/v1/platform/builder/stage",
+            post(platform_phase::post_builder_stage),
+        )
+        .route(
+            "/api/v1/platform/builder/dry-run",
+            post(platform_phase::post_builder_dry_run),
+        )
+        .route(
+            "/api/v1/platform/builder/approve",
+            post(platform_phase::post_builder_approve),
+        )
+        .route(
+            "/api/v1/platform/builder/rollback",
+            post(platform_phase::post_builder_rollback),
+        )
         .route("/api/v1/capabilities", get(get_capabilities))
         .route(
             "/api/v1/capabilities/{id}/invoke",
@@ -507,13 +686,22 @@ fn build_router_inner(pool: PgPool, platform: Option<std::sync::Arc<PlatformStat
         )
         .route("/api/v1/mcp", get(get_mcp_descriptor))
         .merge(plugin_router.with_state(()))
-        .layer(from_fn_with_state(state.clone(), require_user))
-        .layer(
-            CorsLayer::new()
-                .allow_origin(Any)
-                .allow_methods(Any)
-                .allow_headers(Any),
+        .layer(from_fn_with_state(state.clone(), require_user));
+
+    Router::new()
+        .route("/api/login", post(post_login))
+        .route("/api/v1/identity/login", post(post_identity_login))
+        // Phase 10: sandboxed iframes load UI without cookies (no allow-same-origin).
+        .route(
+            "/plugin-ui/{plugin_id}/{*path}",
+            get(platform_phase::get_plugin_ui_asset),
         )
+        .route(
+            "/plugin-sdk/chaska-ui.js",
+            get(platform_phase::get_plugin_sdk_js),
+        )
+        .merge(authenticated)
+        .layer(cors_layer())
         .with_state(state)
 }
 
@@ -556,22 +744,36 @@ fn lift_platform(err: platform_kernel::error::AppError) -> AppError {
         platform_kernel::error::AppError::Unauthorized(message) => AppError::Unauthorized(message),
         platform_kernel::error::AppError::Forbidden(message) => AppError::Forbidden(message),
         platform_kernel::error::AppError::Conflict(message) => AppError::Conflict(message),
+        platform_kernel::error::AppError::TooManyRequests(message) => {
+            AppError::TooManyRequests(message)
+        }
         platform_kernel::error::AppError::Db(error) => AppError::Db(error),
     }
 }
 
 async fn post_identity_login(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(body): Json<platform_identity::LoginForm>,
 ) -> Result<Json<platform_identity::LoginSession>, ApiError> {
-    platform_identity::login(
+    let client = client_key(&headers);
+    state.login_limiter.check(&client, &body.name)?;
+    match platform_identity::login(
         &state.pool,
         platform_kernel::context::TenantId::DEFAULT,
         &body,
     )
     .await
-    .map(Json)
-    .map_err(|err| ApiError(lift_platform(err)))
+    {
+        Ok(session) => {
+            state.login_limiter.clear(&client, &body.name);
+            Ok(Json(session))
+        }
+        Err(err) => {
+            state.login_limiter.fail(&client, &body.name);
+            Err(ApiError(lift_platform(err)))
+        }
+    }
 }
 
 async fn post_identity_logout(
@@ -641,7 +843,15 @@ async fn put_plugin_settings(
     )
     .await
     .map_err(|err| ApiError(lift_platform(err)))?;
-    platform_runtime::settings::save(&mut tx, &plugin_id, &body)
+    let schema = state.platform.as_ref().and_then(|platform| {
+        platform
+            .catalog
+            .manifests()
+            .iter()
+            .find(|m| m.id.as_str() == plugin_id)
+            .and_then(|m| m.settings_schema.clone())
+    });
+    platform_runtime::data_api::save_settings(&mut tx, &plugin_id, schema.as_ref(), &body)
         .await
         .map_err(|err| ApiError(lift_platform(err)))?;
     tx.commit()
@@ -652,6 +862,7 @@ async fn put_plugin_settings(
 
 async fn post_login(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(body): Json<platform_identity::LoginForm>,
 ) -> Result<
     (
@@ -660,15 +871,29 @@ async fn post_login(
     ),
     ApiError,
 > {
-    let session = platform_identity::login(
+    let client = client_key(&headers);
+    state.login_limiter.check(&client, &body.name)?;
+    let session = match platform_identity::login(
         &state.pool,
         platform_kernel::context::TenantId::DEFAULT,
         &body,
     )
     .await
-    .map_err(|err| ApiError(lift_platform(err)))?;
+    {
+        Ok(session) => {
+            state.login_limiter.clear(&client, &body.name);
+            session
+        }
+        Err(err) => {
+            state.login_limiter.fail(&client, &body.name);
+            return Err(ApiError(lift_platform(err)));
+        }
+    };
     Ok((
-        AppendHeaders([(header::SET_COOKIE, session_cookie(&session.token, false))]),
+        AppendHeaders([(
+            header::SET_COOKIE,
+            session_cookie(&session.token, false, cookie_secure(&headers)),
+        )]),
         Json(session),
     ))
 }
@@ -694,7 +919,10 @@ async fn post_logout(
         .map_err(|err| ApiError(lift_platform(err)))?;
     }
     Ok((
-        AppendHeaders([(header::SET_COOKIE, session_cookie("", true))]),
+        AppendHeaders([(
+            header::SET_COOKIE,
+            session_cookie("", true, cookie_secure(&headers)),
+        )]),
         StatusCode::NO_CONTENT,
     ))
 }
@@ -739,11 +967,14 @@ fn session_token(headers: &HeaderMap) -> String {
         .unwrap_or_default()
 }
 
-fn session_cookie(token: &str, clear: bool) -> HeaderValue {
+fn session_cookie(token: &str, clear: bool, secure: bool) -> HeaderValue {
+    let secure_flag = if secure { "; Secure" } else { "" };
     let value = if clear {
-        "till_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0".to_string()
+        format!("till_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{secure_flag}")
     } else {
-        format!("till_session={token}; Path=/; HttpOnly; SameSite=Lax")
+        format!(
+            "till_session={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={SESSION_MAX_AGE_SECS}{secure_flag}"
+        )
     };
     HeaderValue::from_str(&value).unwrap_or_else(|_| HeaderValue::from_static(""))
 }
@@ -805,12 +1036,32 @@ fn required_core_permission(method: &Method, path: &str) -> Option<&'static str>
         Some("platform.tokens.manage")
     } else if path.starts_with("/api/v1/platform/plugins/") && *method == Method::PUT {
         Some("platform.plugins.manage")
+    } else if path.starts_with("/api/v1/platform/declarative/") && *method == Method::PUT {
+        Some("platform.plugins.manage")
+    } else if path.starts_with("/api/v1/platform/sandbox/") && *method == Method::PUT {
+        Some("platform.plugins.manage")
     } else if path == "/api/users" && *method == Method::GET {
         Some("users.write")
     } else if (path == "/api/v1/platform/shop" || path.starts_with("/api/v1/platform/settings/"))
         && matches!(*method, Method::GET | Method::PUT)
     {
         Some("settings.write")
+    } else if path.starts_with("/api/v1/platform/kv/")
+        && matches!(*method, Method::GET | Method::PUT | Method::DELETE)
+    {
+        Some("settings.write")
+    } else if path.starts_with("/api/v1/platform/entities/")
+        && matches!(*method, Method::GET | Method::PUT | Method::DELETE)
+    {
+        Some("settings.write")
+    } else if path.starts_with("/api/v1/platform/registry")
+        && matches!(*method, Method::GET | Method::POST)
+    {
+        Some("platform.plugins.manage")
+    } else if path.starts_with("/api/v1/platform/builder/")
+        && matches!(*method, Method::GET | Method::POST | Method::DELETE)
+    {
+        Some("platform.plugins.manage")
     } else {
         None
     }
@@ -892,16 +1143,7 @@ async fn post_platform_token(
         body.allow_destructive,
     )
     .await
-    .map_err(|e| {
-        ApiError(match e {
-            platform_kernel::error::AppError::BadRequest(m) => AppError::BadRequest(m),
-            platform_kernel::error::AppError::NotFound(m) => AppError::NotFound(m),
-            platform_kernel::error::AppError::Unauthorized(m) => AppError::Unauthorized(m),
-            platform_kernel::error::AppError::Forbidden(m) => AppError::Forbidden(m),
-            platform_kernel::error::AppError::Conflict(m) => AppError::Conflict(m),
-            platform_kernel::error::AppError::Db(err) => AppError::Db(err),
-        })
-    })?;
+    .map_err(|e| ApiError(lift_platform(e)))?;
     Ok(Json(serde_json::json!({ "id": id, "token": token })))
 }
 
@@ -910,6 +1152,7 @@ struct PluginToggle {
     enabled: bool,
 }
 
+#[allow(clippy::result_large_err)]
 async fn put_platform_plugin(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -952,7 +1195,7 @@ async fn get_mcp_descriptor(
     let Some(platform) = &state.platform else {
         return Ok(Json(serde_json::json!({ "tools": [] })));
     };
-    let gateway = platform.gateway.lock().await;
+    let gateway = &platform.gateway;
     let enabled = platform
         .enabled
         .ids(user.tenant_id)
@@ -997,11 +1240,98 @@ async fn get_platform_manifest(
         .await
         .map_err(platform_to_api)?;
     let manifests = platform.catalog.manifests();
-    let active: Vec<_> = manifests
+    let available: Vec<_> = manifests
+        .iter()
+        .map(|manifest| {
+            serde_json::json!({
+                "id": manifest.id,
+                "name": manifest.name,
+                "version": manifest.version.to_string(),
+                "description": manifest.description,
+                "consents": manifest.consents,
+                "enabled": enabled.contains(&manifest.id),
+                "settings_schema": manifest.settings_schema,
+            })
+        })
+        .collect();
+    let mut decl_tx = platform_kernel::context::TenantTx::begin_with(
+        &state.pool,
+        tenant_id,
+        platform_kernel::context::Actor::system(),
+        true,
+    )
+    .await
+    .map_err(platform_to_api)?;
+    let decl_listed = platform_runtime::declarative::DeclarativeStore::list(&mut decl_tx)
+        .await
+        .map_err(platform_to_api)?;
+    let sandbox_listed = platform_runtime::sandbox::SandboxStore::list(&mut decl_tx)
+        .await
+        .map_err(platform_to_api)?;
+    let sandbox_bridges = platform_runtime::sandbox::SandboxStore::ui_bridge_plugins(&mut decl_tx)
+        .await
+        .map_err(platform_to_api)?;
+    let _ = decl_tx.commit().await;
+    let decl_enabled: Vec<_> = decl_listed
+        .iter()
+        .filter_map(|(entry, enabled)| enabled.then_some(entry.clone()))
+        .collect();
+    let declarative = platform_runtime::declarative::compose_manifest_extras(&decl_enabled);
+    let declarative_available: Vec<_> = decl_listed
+        .iter()
+        .map(|(entry, enabled)| {
+            serde_json::json!({
+                "id": entry.package.id,
+                "name": entry.package.name,
+                "version": entry.package.version,
+                "description": entry.package.description,
+                "enabled": enabled,
+                "permissions": entry.package.permissions,
+                "granted_permissions": entry.granted_permissions,
+            })
+        })
+        .collect();
+    let sandbox_available: Vec<_> = sandbox_listed
+        .into_iter()
+        .map(|row| {
+            let ui_index = std::path::Path::new(&row.wasm_path)
+                .parent()
+                .map(|p| p.join("ui").join("index.html"));
+            let has_ui = ui_index.as_ref().is_some_and(|p| p.is_file())
+                || row
+                    .manifest
+                    .get("package")
+                    .and_then(|p| p.get("ui"))
+                    .is_some();
+            serde_json::json!({
+                "id": row.package_id,
+                "name": row.manifest.get("name").and_then(|v| v.as_str()).unwrap_or(&row.package_id),
+                "version": row.version,
+                "description": row.manifest.get("description").and_then(|v| v.as_str()).unwrap_or(""),
+                "enabled": row.enabled,
+                "permissions": row.manifest.get("permissions").cloned().unwrap_or(serde_json::json!([])),
+                "granted_permissions": row.granted_permissions,
+                "settings_schema": row.manifest.get("settings_schema").cloned().unwrap_or(serde_json::json!({})),
+                "ui": row.manifest.get("ui").cloned().unwrap_or(serde_json::json!({})),
+                "has_ui": has_ui,
+            })
+        })
+        .collect();
+    // Include bridged plugins in active nav/settings so till UI works with Tier A gift off.
+    let mut active: Vec<_> = manifests
         .iter()
         .filter(|manifest| enabled.contains(&manifest.id))
         .cloned()
-        .collect::<Vec<_>>();
+        .collect();
+    for bridge in &sandbox_bridges {
+        if let Ok(id) = platform_kernel::manifest::PluginId::parse(bridge) {
+            if !active.iter().any(|m| m.id == id) {
+                if let Some(manifest) = manifests.iter().find(|m| m.id == id) {
+                    active.push((*manifest).clone());
+                }
+            }
+        }
+    }
     let nav: Vec<_> = active
         .iter()
         .flat_map(|manifest| manifest.nav.clone())
@@ -1014,19 +1344,6 @@ async fn get_platform_manifest(
         .iter()
         .flat_map(|manifest| manifest.report_pages.clone())
         .collect();
-    let available: Vec<_> = manifests
-        .iter()
-        .map(|manifest| {
-            serde_json::json!({
-                "id": manifest.id,
-                "name": manifest.name,
-                "version": manifest.version.to_string(),
-                "description": manifest.description,
-                "consents": manifest.consents,
-                "enabled": enabled.contains(&manifest.id),
-            })
-        })
-        .collect();
     Ok(Json(serde_json::json!({
         "tenant_id": tenant_id.to_string(),
         "plugins": active,
@@ -1035,19 +1352,209 @@ async fn get_platform_manifest(
         "nav": nav,
         "settings_pages": settings_pages,
         "report_pages": report_pages,
+        "declarative": declarative,
+        "declarative_available": declarative_available,
+        "sandbox_available": sandbox_available,
+        "sandbox_bridges": sandbox_bridges,
     })))
 }
 
+#[derive(serde::Deserialize)]
+struct DeclarativeToggle {
+    enabled: bool,
+    #[serde(default)]
+    granted_permissions: Vec<String>,
+}
+
+#[allow(clippy::result_large_err)]
+async fn put_platform_declarative(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<DeclarativeToggle>,
+) -> Result<StatusCode, Response> {
+    let user = platform_runtime::http::auth::resolve_session(&state.pool, &session_token(&headers))
+        .await
+        .map_err(|err| ApiError(err).into_response())?;
+    let tenant_id = platform_kernel::context::TenantId::DEFAULT;
+    let mut tx =
+        platform_kernel::context::TenantTx::begin_with(&state.pool, tenant_id, user.actor(), false)
+            .await
+            .map_err(|err| ApiError(lift_platform(err)).into_response())?;
+    let grants = if body.granted_permissions.is_empty() && body.enabled {
+        // Grant whatever the package requests when enabling without an explicit list.
+        let listed = platform_runtime::declarative::DeclarativeStore::list(&mut tx)
+            .await
+            .map_err(|err| ApiError(lift_platform(err)).into_response())?;
+        listed
+            .into_iter()
+            .find(|(entry, _)| entry.package.id == id)
+            .map(|(entry, _)| entry.package.permissions)
+            .unwrap_or_default()
+    } else {
+        body.granted_permissions
+    };
+    platform_runtime::declarative::DeclarativeStore::set_enabled(
+        &mut tx,
+        tenant_id,
+        &id,
+        body.enabled,
+        &grants,
+    )
+    .await
+    .map_err(|err| ApiError(lift_platform(err)).into_response())?;
+    tx.commit()
+        .await
+        .map_err(|err| ApiError(lift_platform(err)).into_response())?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[allow(clippy::result_large_err)]
+async fn put_platform_sandbox(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<DeclarativeToggle>,
+) -> Result<StatusCode, Response> {
+    let user = platform_runtime::http::auth::resolve_session(&state.pool, &session_token(&headers))
+        .await
+        .map_err(|err| ApiError(err).into_response())?;
+    let tenant_id = platform_kernel::context::TenantId::DEFAULT;
+    let mut tx =
+        platform_kernel::context::TenantTx::begin_with(&state.pool, tenant_id, user.actor(), false)
+            .await
+            .map_err(|err| ApiError(lift_platform(err)).into_response())?;
+    let grants = if body.granted_permissions.is_empty() && body.enabled {
+        let listed = platform_runtime::sandbox::SandboxStore::list(&mut tx)
+            .await
+            .map_err(|err| ApiError(lift_platform(err)).into_response())?;
+        listed
+            .into_iter()
+            .find(|row| row.package_id == id)
+            .and_then(|row| {
+                serde_json::from_value::<Vec<String>>(
+                    row.manifest
+                        .get("permissions")
+                        .cloned()
+                        .unwrap_or(serde_json::json!([])),
+                )
+                .ok()
+            })
+            .unwrap_or_default()
+    } else {
+        body.granted_permissions
+    };
+    let entities = {
+        let listed = platform_runtime::sandbox::SandboxStore::list(&mut tx)
+            .await
+            .map_err(|err| ApiError(lift_platform(err)).into_response())?;
+        listed
+            .into_iter()
+            .find(|row| row.package_id == id)
+            .and_then(|row| {
+                row.manifest
+                    .get("entities")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+            })
+            .unwrap_or_default()
+    };
+    platform_runtime::sandbox::SandboxStore::set_enabled(
+        &mut tx,
+        tenant_id,
+        &id,
+        body.enabled,
+        &grants,
+    )
+    .await
+    .map_err(|err| ApiError(lift_platform(err)).into_response())?;
+    tx.commit()
+        .await
+        .map_err(|err| ApiError(lift_platform(err)).into_response())?;
+    if let Some(platform) = &state.platform {
+        let _ = platform_runtime::plugin_schema::provision(
+            &platform.migration_pool,
+            &id,
+            &entities,
+        )
+        .await;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn get_plugin_kv(
+    State(state): State<AppState>,
+    Path((plugin_id, key)): Path<(String, String)>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let mut tx = platform_kernel::context::TenantTx::begin_with(
+        &state.pool,
+        platform_kernel::context::TenantId::DEFAULT,
+        platform_kernel::context::Actor::system(),
+        true,
+    )
+    .await
+    .map_err(|err| ApiError(lift_platform(err)))?;
+    let value = platform_runtime::data_api::KvStore::get(&mut tx, &plugin_id, &key)
+        .await
+        .map_err(|err| ApiError(lift_platform(err)))?
+        .unwrap_or(serde_json::Value::Null);
+    tx.commit()
+        .await
+        .map_err(|err| ApiError(lift_platform(err)))?;
+    Ok(Json(value))
+}
+
+async fn put_plugin_kv(
+    State(state): State<AppState>,
+    Path((plugin_id, key)): Path<(String, String)>,
+    Json(body): Json<serde_json::Value>,
+) -> Result<StatusCode, ApiError> {
+    let mut tx = platform_kernel::context::TenantTx::begin_with(
+        &state.pool,
+        platform_kernel::context::TenantId::DEFAULT,
+        platform_kernel::context::Actor::system(),
+        false,
+    )
+    .await
+    .map_err(|err| ApiError(lift_platform(err)))?;
+    platform_runtime::data_api::KvStore::put(
+        &mut tx,
+        platform_kernel::context::TenantId::DEFAULT,
+        &plugin_id,
+        &key,
+        &body,
+    )
+    .await
+    .map_err(|err| ApiError(lift_platform(err)))?;
+    tx.commit()
+        .await
+        .map_err(|err| ApiError(lift_platform(err)))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_plugin_kv(
+    State(state): State<AppState>,
+    Path((plugin_id, key)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    let mut tx = platform_kernel::context::TenantTx::begin_with(
+        &state.pool,
+        platform_kernel::context::TenantId::DEFAULT,
+        platform_kernel::context::Actor::system(),
+        false,
+    )
+    .await
+    .map_err(|err| ApiError(lift_platform(err)))?;
+    platform_runtime::data_api::KvStore::delete(&mut tx, &plugin_id, &key)
+        .await
+        .map_err(|err| ApiError(lift_platform(err)))?;
+    tx.commit()
+        .await
+        .map_err(|err| ApiError(lift_platform(err)))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 fn platform_to_api(err: platform_kernel::error::AppError) -> ApiError {
-    let message = err.to_string();
-    ApiError(match err {
-        platform_kernel::error::AppError::BadRequest(_) => AppError::BadRequest(message),
-        platform_kernel::error::AppError::NotFound(_) => AppError::NotFound(message),
-        platform_kernel::error::AppError::Unauthorized(_) => AppError::Unauthorized(message),
-        platform_kernel::error::AppError::Forbidden(_) => AppError::Forbidden(message),
-        platform_kernel::error::AppError::Conflict(_) => AppError::Conflict(message),
-        platform_kernel::error::AppError::Db(error) => AppError::Db(error),
-    })
+    ApiError(lift_platform(err))
 }
 
 #[cfg(test)]
@@ -1089,7 +1596,7 @@ async fn get_capabilities(
     let Some(platform) = &state.platform else {
         return Ok(Json(serde_json::json!({ "capabilities": [] })));
     };
-    let gateway = platform.gateway.lock().await;
+    let gateway = &platform.gateway;
     let enabled = platform
         .enabled
         .ids(user.tenant_id)
@@ -1126,7 +1633,7 @@ async fn post_capability_invoke(
         .ids(user.tenant_id)
         .await
         .map_err(platform_to_api)?;
-    let gateway = platform.gateway.lock().await;
+    let gateway = &platform.gateway;
     if !gateway
         .registry
         .owner(&id)
@@ -1156,6 +1663,9 @@ async fn post_capability_invoke(
                 platform_kernel::error::AppError::Unauthorized(m) => AppError::Unauthorized(m),
                 platform_kernel::error::AppError::Forbidden(m) => AppError::Forbidden(m),
                 platform_kernel::error::AppError::Conflict(m) => AppError::Conflict(m),
+                platform_kernel::error::AppError::TooManyRequests(m) => {
+                    AppError::TooManyRequests(m)
+                }
                 platform_kernel::error::AppError::Db(err) => AppError::Db(err),
             })
         })?;
@@ -1178,6 +1688,7 @@ impl axum::response::IntoResponse for ApiError {
             AppError::Unauthorized(_) => StatusCode::UNAUTHORIZED,
             AppError::Forbidden(_) => StatusCode::FORBIDDEN,
             AppError::Conflict(_) => StatusCode::CONFLICT,
+            AppError::TooManyRequests(_) => StatusCode::TOO_MANY_REQUESTS,
             AppError::Db(_) => StatusCode::INTERNAL_SERVER_ERROR,
         };
         let body = Json(ErrorBody {

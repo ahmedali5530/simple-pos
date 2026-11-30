@@ -16,7 +16,11 @@ pub struct CapabilityGateway {
 }
 impl CapabilityGateway {
     pub fn new(pool: PgPool, registry: CapabilityRegistry, enabled: Arc<EnabledPlugins>) -> Self {
-        Self { pool, registry, enabled }
+        Self {
+            pool,
+            registry,
+            enabled,
+        }
     }
 
     pub fn list_for(&self, user: &AuthUser, write_allowed: bool) -> Vec<&Capability> {
@@ -24,10 +28,7 @@ impl CapabilityGateway {
             .list()
             .into_iter()
             .filter(|cap| user.actor().has_permission(&cap.permission))
-            .filter(|cap| {
-                write_allowed
-                    || matches!(cap.effect, CapabilityEffect::Read)
-            })
+            .filter(|cap| write_allowed || matches!(cap.effect, CapabilityEffect::Read))
             .collect()
     }
 
@@ -39,7 +40,11 @@ impl CapabilityGateway {
     ) -> Vec<&Capability> {
         self.list_for(user, write_allowed)
             .into_iter()
-            .filter(|cap| self.registry.owner(&cap.id).is_none_or(|owner| enabled.contains(owner)))
+            .filter(|cap| {
+                self.registry
+                    .owner(&cap.id)
+                    .is_none_or(|owner| enabled.contains(owner))
+            })
             .collect()
     }
 
@@ -58,7 +63,9 @@ impl CapabilityGateway {
 
         if let Some(owner) = self.registry.owner(capability_id) {
             if !self.enabled.is_enabled(user.tenant_id, owner).await? {
-                return Err(AppError::NotFound(format!("Unknown capability `{capability_id}`.")));
+                return Err(AppError::NotFound(format!(
+                    "Unknown capability `{capability_id}`."
+                )));
             }
         }
 
@@ -80,8 +87,7 @@ impl CapabilityGateway {
             ));
         }
 
-        let mut tx =
-            TenantTx::begin_with(&self.pool, user.tenant_id, user.actor(), false).await?;
+        let mut tx = TenantTx::begin_with(&self.pool, user.tenant_id, user.actor(), false).await?;
 
         if let Some(key) = idempotency_key {
             let existing: Option<(Value,)> = sqlx::query_as(

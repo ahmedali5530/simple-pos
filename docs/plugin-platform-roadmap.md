@@ -1,8 +1,13 @@
 # Plugin platform implementation plan
 
-This roadmap tracks work toward a composable, statically linked plugin platform. Native Rust
-plugins are trusted code; install and enable are separate operations. Runtime upload of arbitrary
-code is out of scope until an isolation boundary exists.
+This roadmap tracks work toward a composable plugin platform with two tiers:
+
+- **Tier A — trusted native:** statically linked Rust plugins shipped and reviewed by operators
+  (catalog, POS, inventory, cash, gift, payments, fiscal, matrix, …). Full process privilege.
+- **Tier B — sandboxed:** user-installed or AI-generated plugins that talk to the same contracts,
+  events, and capabilities through a WIT/WASM host. No ambient filesystem, SQL, or network.
+
+Install and enable stay separate. Runtime upload of untrusted code is blocked until Tier B exists.
 
 ## Phase 0: make the current plugin workflow safe
 
@@ -116,23 +121,133 @@ permission catalog flag rather than engine code.
 - [x] Trust documented: native plugins are process-trusted; sandbox required before marketplace
   upload. Persistence (`tenant_plugins`, `plugin_settings`, `role_permissions`) unchanged.
 
+## Phase 6: harden the trusted host
+
+Host hardening for Tier A before any sandbox work. Env knobs:
+
+- `CHASKA_COOKIE_SECURE=1` — add `Secure` on session cookies (also when `CHASKA_ENV=production`
+  or `X-Forwarded-Proto: https`).
+- `CHASKA_CORS_ORIGINS` — comma-separated allowlist (defaults to Vite local origins).
+- `CHASKA_ENV=production` — fail closed if CORS origins unset; prefer Secure cookies.
+- `CHASKA_MIGRATION_BACKUP_DIR` — pre-migration JSON dumps (existing).
+
+- [x] Session cookie: `HttpOnly`, `SameSite=Lax`, `Max-Age` (30 days), optional `Secure`.
+- [x] Pinned CORS origins (no `allow_origin(Any)`).
+- [x] Login rate limit (in-memory, per IP + username).
+- [x] Capability gateway stored as `Arc` (no request-path `Mutex`).
+- [x] POS bill `Idempotency-Key` via `platform_idempotency_keys`.
+- [x] CI: `fmt --check`, `clippy -D warnings`, `cargo-deny`, `cargo-audit`.
+- [x] Migration backup smoke script (`scripts/smoke-migration-backup.sh`).
+- [x] API tokens already hashed and permission-scoped; boot already fails on capability/manifest mismatch;
+  `platform_audit_log` covers auth/lifecycle/capabilities.
+
+Later harden work (not Phase 6):
+
+- Bill immutability with void/refund entries (no destructive edits).
+- Unhardcode `TenantId::DEFAULT` for true multi-tenant request routing.
+- ~~Schema-per-plugin DB roles and statement timeouts (pairs with Phase 9).~~ Done in Phase 9.
+
+## Phase 7: declarative packages (no code)
+
+Host-interpreted **data** packages only. See [architecture/declarative-packages.md](architecture/declarative-packages.md).
+Declarative price rules are not Phase 8 code hooks — they share failure vocabulary (`skip` /
+`block_sale`) but never execute foreign code.
+
+- [x] Package format for custom fields, price rules, print templates, and report definitions
+  (`schemas/declarative-package.v1.json`, `tier: "declarative"`).
+- [x] Install + permission grant flow without executing plugin code
+  (`cargo xtask plugins install-decl`, `declarative_packages` table).
+- [x] Prove end-to-end with a fixture package (`fixtures/declarative-happy-hour` + smoke script).
+
+## Phase 8: WIT host and WASM runtime
+
+Pure **code** hooks live here (not in Phase 7). A sandboxed `adjust-bill` can rewrite a draft
+beyond what data-driven price rules allow. See [architecture/wasm-packages.md](architecture/wasm-packages.md).
+
+- [x] Freeze host surface ([wit/chaska-host.wit](../wit/chaska-host.wit) `chaska:host@0.1.0`).
+- [x] Wasmtime host (`platform-wasm`): fuel-limited invokes, pure `adjust-bill`, events + tender
+  via native/WASM guests; thin `plugin_entity_rows` store.
+- [x] Port gift sale path as Tier B proof (`fixtures/wasm-gift`, `NativeGiftGuest`); host-owned
+  tender/issue + `sandbox_bridges` keep Gift HTTP/UI reachable; Tier A SQL skipped when sandbox
+  `gift` is enabled.
+
+## Phase 9: plugin data API
+
+See [architecture/plugin-data-api.md](architecture/plugin-data-api.md).
+
+- [x] Host-owned entities, settings, and key-value access (no raw SQL from plugins).
+- [x] Per-plugin Postgres schema with RLS and a dedicated DB role.
+- [x] Custom fields (JSONB) on core entities for the common “one more field” case.
+
+## Phase 10: UI tiers
+
+See [architecture/plugin-ui.md](architecture/plugin-ui.md).
+
+- [x] Schema-driven forms, tables, and settings pages rendered by the shell.
+- [x] Sandboxed iframe per plugin with a small `postMessage` SDK.
+- [x] Never inject plugin code into the shell JS context.
+
+## Phase 11: signing, registry, and install UI
+
+See [architecture/package-signing.md](architecture/package-signing.md).
+
+- [x] Signed archives (manifest, `.wasm`, UI assets, checksum); verify at install and load.
+- [x] Registry + Android-style permission prompt; new permissions require re-approval.
+- [x] Aim for reproducible builds.
+
+## Phase 12: AI builder
+
+See [architecture/plugin-builder.md](architecture/plugin-builder.md) and
+[architecture/extension-points.md](architecture/extension-points.md).
+
+Only after Phase 8. Spec-first (manifest, permissions, entities, hooks) with a plain-language
+summary; prefer declarative recipes; TypeScript → component; sandboxed build; automated checks;
+staging/dry-run; human approve; install disabled with one-click rollback. Builder sees schemas, not
+production rows. Fiscal submission, payment settlement, and user management stay first-party only.
+
+- [x] Spec-first builder UI with deterministic draft stub (pluggable LLM later).
+- [x] OpenAI-compatible LLM draft when `CHASKA_BUILDER_LLM_URL` is set (stub fallback otherwise).
+- [x] Staging / dry-run / approve (disabled) / rollback pipeline.
+- [x] Schema-only builder context + fiscal/payment/user denylist.
+- [x] Slim default product (gift/fiscal/matrix/mobile/payments/tailor opt-in only).
+
+## Threat model
+
+Write and keep current before Phase 8 implementation. Primary cases:
+
+1. **Malicious publisher** — signed Tier B package that abuses declared permissions.
+2. **Buggy AI plugin** — infinite loop, oversized output, repeated hook failures.
+3. **Poisoned update** — new version requests broader permissions or swaps the binary.
+4. **Prompt-injected builder** — builder instructed to exfiltrate data or widen capabilities.
+5. **Noisy neighbour tenant** — one tenant’s plugin starves CPU/DB for others.
+
+Mitigations: fuel/epoch deadlines, output caps, per-plugin DB roles + `statement_timeout`, egress
+allowlist proxy, circuit breaker, admin kill switch, permission re-prompt on update, no production
+rows in the builder context.
+
 ## Decisions and deferred scope
 
-- Keep native plugins statically linked for now; this is a deployment model, not runtime isolation.
+- Tier A stays statically linked; that is a deployment model, not runtime isolation.
 - Prefer typed domain contracts over generic table access or a universal hook bus.
-- Install/upgrade stays in the operator deployment pipeline; runtime only enables compiled plugins.
-- Package marketplace, WASM/process isolation, package signing, and multi-tenant plugin upload remain
-  deferred until a sandbox exists.
+- Tier A install/upgrade stays in the operator deployment pipeline; runtime only enables compiled
+  plugins.
+- Package marketplace, WASM isolation, package signing, and multi-tenant plugin upload are Phase
+  8–11 work, not open-ended deferrals.
+- Pure sale **code** hooks / interceptors wait until Phase 8 (sandboxed WIT). Phase 7 may ship
+  host-evaluated declarative price rules as data only. Keep async reactions as events.
 
 ## Decisions for project review (closed)
 
-- **Install path:** deployment pipeline (`cargo xtask plugins install` → rebuild). Runtime admin
-  only enables/disables already-compiled plugins via `tenant_plugins`.
+- **Install path (Tier A):** deployment pipeline (`cargo xtask plugins install` → rebuild). Runtime
+  admin only enables/disables already-compiled plugins via `tenant_plugins`.
 - **Experimental defaults:** keep `default_enabled` / baseline allowlist — fresh tenants only get
   explicitly opted-in plugins.
 - **Trust model:** native Rust plugins run with full process privilege. Do not describe them as
-  tenant-isolated. Untrusted upload requires a sandbox (out of scope).
-- **Filters / interceptors:** skip for now; gift card did not need them. Prefer specific contracts
-  until a repeated cross-cutting need appears.
-- **Public contracts:** kernel API `^1.0` plus versioned provider traits and domain events (Phase 3
-  compatibility table). Checksum + operator-trusted deploy is the package trust step until signing.
+  tenant-isolated. Untrusted upload requires the Tier B sandbox.
+- **Filters / interceptors:** sandboxed pure **code** hooks deferred to Phase 8. Declarative
+  price rules (host data interpreters) are Phase 7.
+- **Public contracts:** kernel API `^1.0` plus versioned provider traits and domain events. Checksum
+  + operator-trusted deploy remains the Tier A package trust step; Tier B/declarative use Phase 11 signing.
+- **Host API evolution:** language-neutral surface drafted in [architecture/host-wit.md](architecture/host-wit.md)
+  and [architecture/manifest-v3.md](architecture/manifest-v3.md); Rust traits remain the Tier A
+  implementation.

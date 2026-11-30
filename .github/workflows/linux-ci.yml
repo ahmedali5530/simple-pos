@@ -35,6 +35,8 @@ jobs:
           cache: npm
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
 
       - uses: swatinem/rust-cache@v2
         with:
@@ -56,6 +58,23 @@ jobs:
       - name: Build frontend
         run: npm run build
 
+      - name: Rustfmt
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: cargo-deny
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+          arguments: --all-features
+
+      - name: cargo-audit
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit
+
       - name: Composition is generated
         run: cargo xtask plugins check
 
@@ -65,11 +84,38 @@ jobs:
       - name: Catalog-only host compiles
         run: cargo check -p shop-api --no-default-features --features web,plugin-core,plugin-catalog
 
+      - name: Slim default host compiles
+        run: cargo check -p shop-api --features web
+
+      - name: Opt-in packs still compile
+        run: cargo check -p shop-api --no-default-features --features web,plugins-all
+
       - name: External plugin install proof
         run: bash scripts/prove-external-plugin.sh
 
       - name: Prepare test database
         run: cargo run -q -p shop-api -- --migrate-only
+
+      - name: Declarative package smoke
+        run: bash scripts/smoke-declarative-package.sh
+
+      - name: Sandbox WASM gift smoke
+        run: bash scripts/smoke-wasm-gift.sh
+
+      - name: Plugin data API smoke
+        run: bash scripts/smoke-plugin-data-api.sh
+
+      - name: Plugin UI smoke
+        run: bash scripts/smoke-plugin-ui.sh
+
+      - name: Signed package smoke
+        run: bash scripts/smoke-signed-package.sh
+
+      - name: Plugin builder smoke
+        run: bash scripts/smoke-plugin-builder.sh
+
+      - name: Migration backup smoke
+        run: bash scripts/smoke-migration-backup.sh
 
       - name: Cargo test
         run: cargo test --workspace --all-features

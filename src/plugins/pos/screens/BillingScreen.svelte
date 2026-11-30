@@ -495,6 +495,7 @@
     const printThis = pluginEnabled('printing') && !skipPrint
     postingId = sectionId
     attention = null
+    const idempotencyKey = crypto.randomUUID()
     try {
       const customer = (customers[sectionId] ?? '').trim()
       const tenders = tendersBySection[sectionId] ?? []
@@ -518,6 +519,7 @@
           reference: tender.reference ?? null,
           details: tender.details ?? null,
         })),
+        idempotencyKey,
       )
       snapshot = result.pos
       carts = { ...carts, [sectionId]: [] }
@@ -719,6 +721,7 @@
           onCustomer={(name) => (customers = { ...customers, [active.id]: name })}
           tenders={tendersBySection[active.id] ?? []}
           onTenders={(tenders) => (tendersBySection = { ...tendersBySection, [active.id]: tenders })}
+          priceRules={snapshot.price_rules ?? []}
         />
       {/if}
     </main>

@@ -36,12 +36,11 @@ impl EventHandler for MirrorTenders {
 
 async fn mirror(tx: &mut TenantTx<'_>, event: &BillPostedV4) -> Result<(), AppError> {
     let config = settings::load(tx).await?;
-    let existing: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*)::bigint FROM payment_entries WHERE bill_id = $1",
-    )
-    .bind(event.bill_id)
-    .fetch_one(tx.conn())
-    .await?;
+    let existing: i64 =
+        sqlx::query_scalar("SELECT COUNT(*)::bigint FROM payment_entries WHERE bill_id = $1")
+            .bind(event.bill_id)
+            .fetch_one(tx.conn())
+            .await?;
     if existing > 0 {
         return Ok(());
     }

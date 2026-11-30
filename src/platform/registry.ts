@@ -92,6 +92,8 @@ export interface PlatformManifest {
   settings_pages?: UiSettingsPage[]
   report_pages?: UiReportPage[]
   available?: { id: string; name: string; version: string; enabled: boolean }[]
+  /** Tier A plugin ids kept reachable while a sandbox package owns their sale path. */
+  sandbox_bridges?: string[]
 }
 
 export function filterNav(items: UiNavItem[], permissions: string[]): UiNavItem[] {

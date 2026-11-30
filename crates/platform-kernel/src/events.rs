@@ -72,7 +72,11 @@ impl EventHandler for BoundHandler {
         Some(&self.owner)
     }
 
-    async fn handle(&self, tx: &mut TenantTx<'_>, envelope: &EventEnvelope) -> Result<(), AppError> {
+    async fn handle(
+        &self,
+        tx: &mut TenantTx<'_>,
+        envelope: &EventEnvelope,
+    ) -> Result<(), AppError> {
         self.inner.handle(tx, envelope).await
     }
 }

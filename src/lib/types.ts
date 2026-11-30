@@ -44,6 +44,8 @@ export interface PosItem {
   scale: number
   image_url: string | null
   variants: ItemVariant[]
+  /** Phase 9/10 custom fields bag. */
+  extras?: Record<string, unknown>
 }
 
 export interface PosSection {
@@ -81,11 +83,23 @@ export interface PosSettings {
   barcode_rules: BarcodeRule[]
 }
 
+export interface PosPriceRule {
+  package_id: string
+  id: string
+  label: string
+  percent_off_total?: number | null
+  always: boolean
+  days_of_week: number[]
+  min_subtotal?: number | null
+}
+
 export interface PosSnapshot extends ShopSnapshot, PosSettings {
   sections: PosSection[]
   all_sections: SectionChoice[]
   categories: Category[]
   last_section_id: number | null
+  /** Phase 7 declarative price rules from enabled packages. */
+  price_rules?: PosPriceRule[]
 }
 
 export interface CartLine {

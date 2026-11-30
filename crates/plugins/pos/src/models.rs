@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct SectionChoice {
     pub id: i32,
     pub name: String,
@@ -11,14 +11,14 @@ pub struct SectionChoice {
     pub pos_order: i32,
 }
 
-#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct Category {
     pub id: i32,
     pub name: String,
     pub sort_order: i32,
 }
 
-#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct ItemVariant {
     pub id: i32,
     pub item_id: i32,
@@ -28,7 +28,7 @@ pub struct ItemVariant {
     pub barcode: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PosItem {
     pub id: i32,
     pub section_id: i32,
@@ -49,7 +49,7 @@ pub struct PosItem {
     pub variants: Vec<ItemVariant>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PosSection {
     pub id: i32,
     pub name: String,
@@ -137,7 +137,18 @@ impl TillShop {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PosPriceRule {
+    pub package_id: String,
+    pub id: String,
+    pub label: String,
+    pub percent_off_total: Option<u8>,
+    pub always: bool,
+    pub days_of_week: Vec<u8>,
+    pub min_subtotal: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PosSnapshot {
     pub shop_name: String,
     pub bill_prefix: String,
@@ -148,6 +159,9 @@ pub struct PosSnapshot {
     pub all_sections: Vec<SectionChoice>,
     pub categories: Vec<Category>,
     pub last_section_id: Option<i32>,
+    /// Host-evaluated Phase 7 declarative price rules (empty when none enabled).
+    #[serde(default)]
+    pub price_rules: Vec<PosPriceRule>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -200,7 +214,7 @@ pub struct BillLineInput {
     pub details: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct TenderInput {
     pub method: String,
     pub amount: i32,
@@ -221,7 +235,7 @@ pub struct PostBillRequest {
     pub tenders: Vec<TenderInput>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct PostedBill {
     pub bill_no: String,
     pub total: i32,

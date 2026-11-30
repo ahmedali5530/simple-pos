@@ -60,7 +60,12 @@ impl CapabilityRegistry {
         self.specs.insert(spec.id.clone(), spec);
     }
 
-    pub fn register_owned(&mut self, owner: PluginId, spec: Capability, handler: Arc<dyn CapabilityHandler>) {
+    pub fn register_owned(
+        &mut self,
+        owner: PluginId,
+        spec: Capability,
+        handler: Arc<dyn CapabilityHandler>,
+    ) {
         self.owners.insert(spec.id.clone(), owner);
         self.register(spec, handler);
     }

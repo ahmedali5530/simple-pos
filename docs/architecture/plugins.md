@@ -17,6 +17,18 @@ Plugins are compiled into the binary. Adding one is a directory plus one command
 
 Authoring SDK surface today: `platform-kernel` (Plugin trait, manifests, routes, events) + contract crates. Integration harness: `platform-testkit` (probe plugin + boot helpers). TypeScript helpers: `src/platform/registry.ts` (`defineUiPlugin`).
 
+## Shipping plugin set
+
+Default Cargo features (`plugins-default`) and the UI registry ship a slim till:
+
+`core`, `catalog`, `pos`, `inventory`, `cash`, `printing`, `reports` (+ `admin` UI).
+
+Opt-in packs remain in-tree behind `plugin-*` features / `plugins-all`: `gift`, `fiscal`,
+`matrix`, `mobile`, `payments`, `tailor`. Enable the matching feature and add the UI
+`./<id>/index.ts` glob entry in [`src/plugins/registry.ts`](../../src/plugins/registry.ts) to
+bundle them again. Extension surfaces for hot-added packages:
+[extension-points.md](extension-points.md). Production builder: [plugin-builder.md](plugin-builder.md).
+
 ## Trust and install
 
 **Install** is a deployment-pipeline step: `cargo xtask plugins install` copies the crate into the
@@ -25,8 +37,8 @@ binary. **Enable** is a runtime admin action on `tenant_plugins` (Settings → P
 plugin that is disabled has no tenant routes or event handlers.
 
 Native plugins are process-trusted (same privileges as the till process). Do not treat them as
-tenant-isolated. Package trust today is **checksum + operator-trusted deploy**; signing waits.
-Marketplace upload of untrusted code requires a sandbox and is out of scope.
+tenant-isolated. Tier A package trust is **checksum + operator-trusted deploy**. Tier B /
+declarative packages use Ed25519 `.chaska` archives (see [package-signing.md](package-signing.md)).
 
 `plugin.package.json` records `id`, `version`, `kernel_api`, and `content_sha256` over the crate
 (and optional `ui/`). `cargo xtask plugins new` writes it; `cargo xtask plugins package <id>`
@@ -38,10 +50,20 @@ the tree, then `cargo xtask plugins sync`). Failed installs still roll back the 
 Before applying pending plugin SQL migrations at boot, the runner dumps existing tables named in
 those migrations to `data/migration-backups/<owner>/<timestamp>/` (override with
 `CHASKA_MIGRATION_BACKUP_DIR`). Restore by loading the JSON rows back into the tables after a bad
-migration is fixed offline.
+migration is fixed offline. Smoke the dump path with
+`DATABASE_URL=… ./scripts/smoke-migration-backup.sh` (also run in Linux CI after migrate-only).
 
-Per-tenant persistence is already covered: `tenant_plugins`, `plugin_settings`, and
-`role_permissions` — no redesign.
+Declarative packages (Phase 7, no code) install with
+`cargo xtask plugins install-decl <path> [--enable]` into `packages/declarative/<id>/`. See
+[declarative-packages.md](declarative-packages.md). Smoke with
+`./scripts/smoke-declarative-package.sh` (optionally with `DATABASE_URL` for sync assert).
+
+Sandbox packages (Phase 8) install with
+`cargo xtask plugins install-wasm <path> [--enable]` into `packages/wasm/<id>/`. See
+[wasm-packages.md](wasm-packages.md). Smoke with `./scripts/smoke-wasm-gift.sh`.
+
+Per-tenant persistence is already covered: `tenant_plugins`, `plugin_settings`,
+`declarative_packages`, and `role_permissions` — no redesign.
 
 ## Installing a plugin
 

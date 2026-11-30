@@ -2,9 +2,7 @@ use std::sync::Arc;
 
 use platform_kernel::contract::Registrar;
 use platform_kernel::events::PluginEvents;
-use platform_kernel::manifest::{
-    Dependency, PluginManifest, ReportPage, SettingsPage, SlotDecl,
-};
+use platform_kernel::manifest::{Dependency, PluginManifest, ReportPage, SettingsPage, SlotDecl};
 use platform_kernel::migrate::Migration;
 use platform_kernel::permission::Permission;
 use platform_kernel::plugin::Plugin;
@@ -89,7 +87,10 @@ mod tests {
     fn manifest_declares_tender_settings_and_report() {
         let manifest = PaymentsPlugin.manifest();
         manifest.validate().unwrap();
-        assert!(manifest.events_consumed.iter().any(|e| e == "sales.bill_posted"));
+        assert!(manifest
+            .events_consumed
+            .iter()
+            .any(|e| e == "sales.bill_posted"));
         assert_eq!(manifest.slot_contributions.len(), 1);
         assert_eq!(manifest.settings_pages.len(), 1);
         assert_eq!(manifest.report_pages.len(), 1);

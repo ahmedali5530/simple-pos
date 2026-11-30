@@ -7,6 +7,11 @@
   import { toast, toastError, toastSaved } from '../../../lib/toast'
   import { Button, Input, Segmented, Select } from '../../../lib/ui'
   import Slot from '../../../platform/Slot.svelte'
+  import SchemaForm from '../../../platform/schema/SchemaForm.svelte'
+  import {
+    customFieldsToSchema,
+    type CustomFieldDef,
+  } from '../../../platform/schema/types'
   import {
     hasExclusiveItemOptions,
     prepareItemOptions,
@@ -76,6 +81,24 @@
   let picturePreview = $state<string | null>(null)
   let sheetBusy = $state(false)
   let extraSaving = $state(false)
+  let extras = $state<Record<string, unknown>>({})
+  let customFields = $state<CustomFieldDef[]>([])
+
+  $effect(() => {
+    request<{
+      declarative?: { custom_fields?: CustomFieldDef[] }
+    }>('/api/v1/platform/manifest')
+      .then((body) => {
+        customFields = (body.declarative?.custom_fields ?? []).filter((field) =>
+          ['item', 'items', 'catalog.item', 'catalog.items'].includes(field.entity),
+        )
+      })
+      .catch(() => {
+        customFields = []
+      })
+  })
+
+  const extrasSchema = $derived(customFieldsToSchema(customFields))
 
   // Plugin-owned item data (e.g. mobile model details) saves after the catalog item has an id.
   const extraSaves = new Map<string, ExtraSave>()
@@ -176,6 +199,7 @@
       units: String(variant.units),
       barcode: variant.barcode ?? '',
     }))
+    extras = { ...(item?.extras ?? {}) }
   }
 
   function choosePicture(event: Event) {
@@ -299,6 +323,7 @@
           variants: options,
           item_type: itemType,
           unit_id: unitId ? Number(unitId) : null,
+          extras,
         },
         { file: pictureFile, remove: pictureRemoved },
       )
@@ -535,6 +560,10 @@
           registerExtraSave,
         }}
       />
+      {#if customFields.length > 0}
+        <h3 class="mt-4">Custom fields</h3>
+        <SchemaForm schema={extrasSchema} bind:value={extras} />
+      {/if}
       <div class="sheet-actions">
         <Button disabled={saving || extraSaving} onclick={save}>
           {saving || extraSaving ? 'Saving…' : 'Save'}

@@ -88,17 +88,13 @@ impl<'a> TenantTx<'a> {
         })
     }
 
-    pub fn as_mut(&mut self) -> &mut Transaction<'a, Postgres> {
-        &mut self.inner
-    }
-
     pub fn transaction(&mut self) -> &mut Transaction<'a, Postgres> {
         &mut self.inner
     }
 
     /// Borrow the underlying Postgres connection for sqlx queries.
     pub fn conn(&mut self) -> &mut sqlx::PgConnection {
-        &mut *self.inner
+        &mut self.inner
     }
 
     pub async fn commit(self) -> Result<(), AppError> {

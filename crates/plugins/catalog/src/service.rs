@@ -61,10 +61,73 @@ pub struct ItemForm {
     pub item_type: String,
     #[serde(default)]
     pub unit_id: Option<i32>,
+    /// Phase 9 custom fields bag (declarative `custom_fields` for entity `items`).
+    #[serde(default = "empty_extras")]
+    pub extras: serde_json::Value,
 }
 
 fn product_type() -> String {
     "product".into()
+}
+
+fn empty_extras() -> serde_json::Value {
+    serde_json::json!({})
+}
+
+/// Validate and normalize `items.extras` against enabled declarative custom fields.
+async fn normalize_item_extras(
+    tx: &mut TenantTx<'_>,
+    extras: &serde_json::Value,
+) -> Result<serde_json::Value, AppError> {
+    let mut bag = if extras.is_null() {
+        serde_json::Map::new()
+    } else {
+        extras
+            .as_object()
+            .cloned()
+            .ok_or_else(|| AppError::BadRequest("Item extras must be a JSON object.".into()))?
+    };
+    let enabled = platform_runtime::declarative::DeclarativeStore::list_enabled(tx).await?;
+    let mut fields = Vec::new();
+    for entry in &enabled {
+        for field in &entry.package.custom_fields {
+            if platform_runtime::data_api::core_entity_supports_extras(&field.entity) {
+                fields.push(field);
+            }
+        }
+    }
+    for field in &fields {
+        match bag.get(&field.name) {
+            None if field.required => {
+                return Err(AppError::BadRequest(format!(
+                    "Custom field `{}` is required.",
+                    field.name
+                )));
+            }
+            None => {}
+            Some(value) => {
+                let ok = match field.field_type.as_str() {
+                    "int" | "money" => value.is_i64() || value.is_u64(),
+                    "bool" => value.is_boolean(),
+                    "text" => value.is_string(),
+                    _ => true,
+                };
+                if !ok {
+                    return Err(AppError::BadRequest(format!(
+                        "Custom field `{}` must be {}.",
+                        field.name, field.field_type
+                    )));
+                }
+            }
+        }
+    }
+    // Drop unknown keys that are not declared (keep bag small / host-owned).
+    if !fields.is_empty() {
+        let allowed: std::collections::HashSet<&str> =
+            fields.iter().map(|f| f.name.as_str()).collect();
+        bag.retain(|k, _| allowed.contains(k.as_str()));
+    }
+    Ok(serde_json::Value::Object(bag))
 }
 
 #[derive(Debug, Deserialize)]
@@ -398,13 +461,14 @@ pub async fn save_item(
         ));
     }
     let saved = if let Some(id) = item_id {
+        let extras = normalize_item_extras(tx, &form.extras).await?;
         let updated = sqlx::query(
             r#"
             UPDATE items
             SET section_id = $1, category_id = $2, barcode = $3, name = $4, rate = $5,
                 prompt = $6, base_rate = $7, scale = $8,
-                item_type = $9, unit_id = COALESCE($10, unit_id)
-            WHERE id = $11 AND active
+                item_type = $9, unit_id = COALESCE($10, unit_id), extras = $11
+            WHERE id = $12 AND active
             "#,
         )
         .bind(form.section_id)
@@ -417,6 +481,7 @@ pub async fn save_item(
         .bind(form.scale.max(1))
         .bind(kind.as_str())
         .bind(form.unit_id)
+        .bind(&extras)
         .bind(id)
         .execute(tx.conn())
         .await
@@ -433,12 +498,11 @@ pub async fn save_item(
             .collect();
         // Plugin-owned SKUs (e.g. matrix) live in item_variants but are not edited
         // on the catalog options list. Keep them — and their barcodes — intact.
-        let matrix_skus = sqlx::query_scalar::<_, bool>(
-            "SELECT to_regclass('public.matrix_skus') IS NOT NULL",
-        )
-        .fetch_one(tx.conn())
-        .await
-        .unwrap_or(false);
+        let matrix_skus =
+            sqlx::query_scalar::<_, bool>("SELECT to_regclass('public.matrix_skus') IS NOT NULL")
+                .fetch_one(tx.conn())
+                .await
+                .unwrap_or(false);
         if matrix_skus {
             sqlx::query(
                 r#"
@@ -490,13 +554,14 @@ pub async fn save_item(
         .bind(form.section_id)
         .fetch_one(tx.conn())
         .await?;
+        let extras = normalize_item_extras(tx, &form.extras).await?;
         sqlx::query_scalar(
             r#"
             INSERT INTO items (
                 section_id, category_id, barcode, name, rate, prompt, base_rate, scale,
-                sort_order, item_type, unit_id
+                sort_order, item_type, unit_id, extras
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
             RETURNING id
             "#,
         )
@@ -511,6 +576,7 @@ pub async fn save_item(
         .bind(sort_order)
         .bind(kind.as_str())
         .bind(form.unit_id)
+        .bind(&extras)
         .fetch_one(tx.conn())
         .await
         .map_err(catalog_error)?
@@ -747,6 +813,7 @@ struct SnapshotItemRow {
     scale: i32,
     image_ext: Option<String>,
     image_rev: i32,
+    extras: serde_json::Value,
 }
 
 #[async_trait::async_trait]
@@ -901,7 +968,8 @@ impl catalog_contract::CatalogQuery for Query {
             SELECT i.id, i.section_id, i.category_id, c.name AS category_name, i.barcode, i.name,
                    i.rate, COALESCE(b.avg_cost, 0) AS avg_cost, COALESCE(b.stock, 0) AS stock,
                    i.portion, i.group_name, i.signature,
-                   i.prompt, i.base_rate, i.scale, i.image_ext, i.image_rev
+                   i.prompt, i.base_rate, i.scale, i.image_ext, i.image_rev,
+                   COALESCE(i.extras, '{}'::jsonb) AS extras
             FROM items i
             JOIN categories c ON c.id = i.category_id
             LEFT JOIN inventory_balances b ON b.item_id = i.id
@@ -950,6 +1018,7 @@ impl catalog_contract::CatalogQuery for Query {
                     .filter(|variant| variant.item_id == row.id)
                     .cloned()
                     .collect(),
+                extras: row.extras,
             })
             .collect();
         Ok(CatalogSnapshot {

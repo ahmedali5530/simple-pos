@@ -93,6 +93,9 @@ mod tests {
         let manifest = MatrixPlugin.manifest();
         manifest.validate().unwrap();
         assert_eq!(manifest.slot_contributions.len(), 4);
-        assert!(manifest.events_consumed.iter().any(|e| e == "sales.bill_posted"));
+        assert!(manifest
+            .events_consumed
+            .iter()
+            .any(|e| e == "sales.bill_posted"));
     }
 }

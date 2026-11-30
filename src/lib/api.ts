@@ -187,6 +187,7 @@ export interface CatalogItem {
   variants: CatalogVariant[]
   item_type?: 'product' | 'service'
   unit_id?: number | null
+  extras?: Record<string, unknown>
 }
 
 export async function saveCatalogItem(
@@ -509,9 +510,11 @@ export function postBill(
     reference?: string | null
     details?: Record<string, unknown> | null
   }[] = [],
+  idempotencyKey: string = crypto.randomUUID(),
 ): Promise<PostedBill> {
   return request('/api/v1/pos/bills', {
     method: 'POST',
+    headers: { 'Idempotency-Key': idempotencyKey },
     body: JSON.stringify({ section_id: sectionId, lines, customer, tenders }),
   })
 }

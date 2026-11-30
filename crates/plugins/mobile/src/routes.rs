@@ -199,9 +199,9 @@ async fn save_model(
     }
     let months = valid_months(body.warranty_months)?;
     let mut tx = db.begin(false).await?;
-    let catalog = db.provider::<CatalogApi>().ok_or_else(|| {
-        AppError::Conflict("Catalog is not enabled.".into())
-    })?;
+    let catalog = db
+        .provider::<CatalogApi>()
+        .ok_or_else(|| AppError::Conflict("Catalog is not enabled.".into()))?;
     let item = catalog.0.get_item(&mut tx, item_id).await?;
     if item.is_none_or(|item| !item.active) {
         return Err(AppError::NotFound(

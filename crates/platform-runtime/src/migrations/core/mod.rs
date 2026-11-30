@@ -46,6 +46,21 @@ pub fn migrations() -> &'static [Migration] {
             include_str!("015_movement_reference.sql"),
         ),
         Migration::new(16, "enable_core", include_str!("016_enable_core.sql")),
+        Migration::new(
+            17,
+            "declarative_packages",
+            include_str!("017_declarative_packages.sql"),
+        ),
+        Migration::new(
+            18,
+            "sandbox_packages",
+            include_str!("018_sandbox_packages.sql"),
+        ),
+        Migration::new(
+            19,
+            "plugin_data_api",
+            include_str!("019_plugin_data_api.sql"),
+        ),
     ];
     MIGRATIONS
 }

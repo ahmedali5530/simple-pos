@@ -88,12 +88,33 @@ impl PluginRouteTable {
                     Err(err) => match err {},
                 };
             }
-            return ApiError(AppError::Unauthorized("Sign in before continuing.".into())).into_response();
+            return ApiError(AppError::Unauthorized("Sign in before continuing.".into()))
+                .into_response();
         };
-        let enabled = match self.enabled.ids(user.tenant_id).await {
+        let mut enabled = match self.enabled.ids(user.tenant_id).await {
             Ok(ids) => ids,
             Err(err) => return ApiError(err).into_response(),
         };
+        // Phase 8 dual-run: keep Tier A gift HTTP reachable while sandbox gift owns sale.
+        if let Ok(mut tx) = platform_kernel::context::TenantTx::begin_with(
+            &self.pool,
+            user.tenant_id,
+            platform_kernel::context::Actor::system(),
+            true,
+        )
+        .await
+        {
+            if let Ok(bridges) =
+                crate::sandbox::SandboxStore::ui_bridge_plugins(&mut tx).await
+            {
+                for id in bridges {
+                    if let Ok(plugin_id) = PluginId::parse(&id) {
+                        enabled.insert(plugin_id);
+                    }
+                }
+            }
+            let _ = tx.commit().await;
+        }
         let method = request.method().clone();
         let path = request.uri().path().to_string();
         let Some(mount) = self.mounts.iter().find(|mount| {
@@ -117,7 +138,10 @@ impl PluginRouteTable {
             .find(|spec| spec.method == method && path_matches(&spec.path, &path))
             .expect("matched mount has this route");
         if !user.actor().has_permission(&spec.permission) {
-            return ApiError(AppError::Forbidden("You do not have permission for that route.".into())).into_response();
+            return ApiError(AppError::Forbidden(
+                "You do not have permission for that route.".into(),
+            ))
+            .into_response();
         }
         request.extensions_mut().insert(TenantDbSource::new(
             self.pool.clone(),
@@ -164,10 +188,14 @@ mod tests {
         let enabled = Arc::new(EnabledPlugins::new(pool.clone(), catalog));
         let table = PluginRouteTable::new(Vec::new(), enabled, pool, ContractRegistry::default());
         let shell = Router::new().route("/", get(|| async { "shell" }));
-        let app = Router::new().route("/api/ping", get(|| async { "api" }))
+        let app = Router::new()
+            .route("/api/ping", get(|| async { "api" }))
             .merge(table.router_with_fallback(shell));
 
-        let response = app.oneshot(Request::builder().uri("/").body(Body::empty()).unwrap()).await.unwrap();
+        let response = app
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
     }
 }

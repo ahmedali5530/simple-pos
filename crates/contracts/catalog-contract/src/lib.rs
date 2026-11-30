@@ -129,6 +129,9 @@ pub struct CatalogItem {
     pub scale: i32,
     pub image_url: Option<String>,
     pub variants: Vec<CatalogVariant>,
+    /// Phase 9/10 declarative custom fields bag.
+    #[serde(default)]
+    pub extras: serde_json::Value,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

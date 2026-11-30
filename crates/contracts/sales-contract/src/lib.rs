@@ -138,11 +138,7 @@ impl TenderApplyProvider {
         ctx: &TenderApplyContext<'_>,
         tender: &SaleTender,
     ) -> Result<bool, AppError> {
-        let handlers = self
-            .handlers
-            .lock()
-            .expect("tender apply registry")
-            .clone();
+        let handlers = self.handlers.lock().expect("tender apply registry").clone();
         for handler in handlers {
             if handler.apply(tx, ctx, tender).await? {
                 return Ok(true);

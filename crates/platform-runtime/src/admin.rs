@@ -37,11 +37,7 @@ pub async fn set_plugin_enabled(
         .await
 }
 
-pub async fn provision_tenant(
-    pool: &PgPool,
-    code: &str,
-    name: &str,
-) -> Result<TenantId, AppError> {
+pub async fn provision_tenant(pool: &PgPool, code: &str, name: &str) -> Result<TenantId, AppError> {
     let id = Uuid::new_v4();
     let row: (Uuid,) = sqlx::query_as("SELECT platform_provision_tenant($1, $2, $3)")
         .bind(id)

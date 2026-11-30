@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use platform_kernel::plugin::Plugin;
 
+#[allow(clippy::vec_init_then_push)]
 pub fn plugins() -> Vec<Arc<dyn Plugin>> {
     #[allow(unused_mut)]
     let mut plugins: Vec<Arc<dyn Plugin>> = Vec::new();

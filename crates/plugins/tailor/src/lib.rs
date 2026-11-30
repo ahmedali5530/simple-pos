@@ -16,8 +16,12 @@ pub fn plugin() -> std::sync::Arc<dyn Plugin> {
 impl Plugin for TailorPlugin {
     fn manifest(&self) -> PluginManifest {
         let mut manifest = PluginManifest::v1("tailor", "Tailor", "0.1.0");
-        manifest.description = "Orders with measurements, cloth, sewing, delivery, and payment splits.".into();
-        manifest.permissions = vec![Permission::new("tailor.read"), Permission::new("tailor.write")];
+        manifest.description =
+            "Orders with measurements, cloth, sewing, delivery, and payment splits.".into();
+        manifest.permissions = vec![
+            Permission::new("tailor.read"),
+            Permission::new("tailor.write"),
+        ];
         manifest.nav = vec![NavItem {
             id: "tailor".into(),
             label: "Jobs".into(),

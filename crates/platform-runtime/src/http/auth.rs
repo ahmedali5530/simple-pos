@@ -46,32 +46,31 @@ pub async fn resolve_session(pool: &PgPool, token: &str) -> Result<AuthUser, App
         Some(r) => r,
         None => {
             let fallback: Option<(uuid::Uuid, i32, Option<chrono::DateTime<chrono::Utc>>)> =
-                sqlx::query_as("SELECT tenant_id, user_id, expires_at FROM platform_resolve_session($1)")
-                    .bind(token)
-                    .fetch_optional(pool)
-                    .await?;
+                sqlx::query_as(
+                    "SELECT tenant_id, user_id, expires_at FROM platform_resolve_session($1)",
+                )
+                .bind(token)
+                .fetch_optional(pool)
+                .await?;
             fallback.ok_or_else(|| AppError::Unauthorized("Sign in before continuing.".into()))?
         }
     };
     if let Some(expires) = expires_at {
         if expires < chrono::Utc::now() {
-            return Err(AppError::Unauthorized("Session expired. Sign in again.".into()));
+            return Err(AppError::Unauthorized(
+                "Session expired. Sign in again.".into(),
+            ));
         }
     }
     let tenant_id = TenantId(tenant_uuid);
-    let mut tx = platform_kernel::context::TenantTx::begin_with(
-        pool,
-        tenant_id,
-        Actor::system(),
-        true,
-    )
-    .await?;
-    let user: Option<(i32, String, String, bool)> = sqlx::query_as(
-        "SELECT id, name, role, active FROM users WHERE id = $1",
-    )
-    .bind(user_id)
-    .fetch_optional(tx.conn())
-    .await?;
+    let mut tx =
+        platform_kernel::context::TenantTx::begin_with(pool, tenant_id, Actor::system(), true)
+            .await?;
+    let user: Option<(i32, String, String, bool)> =
+        sqlx::query_as("SELECT id, name, role, active FROM users WHERE id = $1")
+            .bind(user_id)
+            .fetch_optional(tx.conn())
+            .await?;
     let permissions: Vec<String> = sqlx::query_scalar(
         r#"
         SELECT DISTINCT rp.permission

@@ -18,6 +18,7 @@ const FBR_LIVE_URL: &str = "https://gw.fbr.gov.pk/di_data/v1/di/postinvoicedata"
 
 #[derive(Debug, Clone)]
 pub struct SubmitRequest {
+    #[allow(dead_code)]
     pub bill_id: i32,
     pub bill_no: String,
     pub total: i32,
@@ -47,6 +48,7 @@ struct FbrResponse {
     #[serde(default)]
     invoice_number: String,
     #[serde(default)]
+    #[allow(dead_code)]
     dated: String,
     #[serde(default)]
     validation_response: Option<FbrValidation>,
@@ -78,15 +80,19 @@ struct FbrItemStatus {
     status: String,
 }
 
-pub async fn submit(settings: &FiscalSettings, request: &SubmitRequest) -> Result<SubmitResult, AppError> {
+pub async fn submit(
+    settings: &FiscalSettings,
+    request: &SubmitRequest,
+) -> Result<SubmitResult, AppError> {
     match settings.authority.as_str() {
-        "pra" => {
-            Err(AppError::BadRequest(
-                "PRA e-invoicing is not wired yet. Switch authority to FBR for Digital Invoicing.".into(),
-            ))
-        }
+        "pra" => Err(AppError::BadRequest(
+            "PRA e-invoicing is not wired yet. Switch authority to FBR for Digital Invoicing."
+                .into(),
+        )),
         "fbr" => fbr_submit(settings, request).await,
-        other => Err(AppError::BadRequest(format!("Unknown fiscal authority `{other}`."))),
+        other => Err(AppError::BadRequest(format!(
+            "Unknown fiscal authority `{other}`."
+        ))),
     }
 }
 
@@ -97,14 +103,18 @@ async fn fbr_submit(
     match settings.mode.as_str() {
         "demo" => Ok(demo_result(settings, request)),
         "sandbox" | "live" => fbr_post(settings, request).await,
-        other => Err(AppError::BadRequest(format!("Unknown fiscal mode `{other}`."))),
+        other => Err(AppError::BadRequest(format!(
+            "Unknown fiscal mode `{other}`."
+        ))),
     }
 }
 
 fn demo_result(settings: &FiscalSettings, request: &SubmitRequest) -> SubmitResult {
     let invoice_no = format!(
         "FBR-DEMO-{}",
-        request.bill_no.replace(|c: char| !c.is_ascii_alphanumeric(), "")
+        request
+            .bill_no
+            .replace(|c: char| !c.is_ascii_alphanumeric(), "")
     );
     SubmitResult {
         invoice_no: invoice_no.clone(),
@@ -167,7 +177,10 @@ fn split_tax(amount: i64, rate_pct: f64, tax_inclusive: bool) -> (f64, f64) {
     }
 }
 
-fn build_fbr_payload(settings: &FiscalSettings, request: &SubmitRequest) -> Result<Value, AppError> {
+fn build_fbr_payload(
+    settings: &FiscalSettings,
+    request: &SubmitRequest,
+) -> Result<Value, AppError> {
     if settings.ntn.trim().is_empty() {
         return Err(AppError::BadRequest(
             "Set the seller NTN/CNIC in Fiscal settings.".into(),
@@ -279,8 +292,7 @@ fn build_fbr_payload(settings: &FiscalSettings, request: &SubmitRequest) -> Resu
         } else {
             settings.scenario_id.trim()
         };
-        body
-            .as_object_mut()
+        body.as_object_mut()
             .expect("object")
             .insert("scenarioId".into(), json!(scenario));
     }
@@ -307,14 +319,13 @@ async fn fbr_post(
         .json(&body)
         .send()
         .await
-        .map_err(|error| {
-            AppError::BadRequest(format!("FBR did not answer. {error}"))
-        })?;
+        .map_err(|error| AppError::BadRequest(format!("FBR did not answer. {error}")))?;
 
     let status = response.status();
-    let raw: Value = response.json().await.map_err(|error| {
-        AppError::BadRequest(format!("FBR returned a non-JSON body. {error}"))
-    })?;
+    let raw: Value = response
+        .json()
+        .await
+        .map_err(|error| AppError::BadRequest(format!("FBR returned a non-JSON body. {error}")))?;
 
     if !status.is_success() {
         let message = raw

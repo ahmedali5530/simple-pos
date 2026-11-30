@@ -105,6 +105,41 @@ async fn issue_card(db: TenantDb, Json(body): Json<IssueBody>) -> Result<Json<Ca
         ));
     }
     let mut tx = db.begin(false).await?;
+    if platform_runtime::sandbox::SandboxStore::gift_sandbox_enabled(&mut tx).await? {
+        if platform_runtime::sandbox::SandboxStore::gift_card_document(&mut tx, &code)
+            .await?
+            .is_some()
+        {
+            return Err(AppError::BadRequest(format!(
+                "Gift card {code} already exists."
+            )));
+        }
+        let document = serde_json::json!({
+            "id": code,
+            "code": code,
+            "balance": body.amount,
+            "status": "active",
+            "issue_bill_id": serde_json::Value::Null,
+            "issue_bill_no": "",
+        });
+        let tenant_id = tx.tenant_id;
+        platform_runtime::sandbox::SandboxStore::upsert_gift_card_document(
+            &mut tx,
+            tenant_id,
+            &code,
+            &document,
+        )
+        .await?;
+        tx.commit().await?;
+        return Ok(Json(CardView {
+            id: 0,
+            code: code.clone(),
+            balance: body.amount,
+            status: "active".into(),
+            issued_bill_no: String::new(),
+            issued_at: None,
+        }));
+    }
     let existing: Option<(i32, String)> =
         sqlx::query_as("SELECT id, status FROM gift_cards WHERE code = $1")
             .bind(&code)
@@ -157,6 +192,42 @@ async fn issue_card(db: TenantDb, Json(body): Json<IssueBody>) -> Result<Json<Ca
 
 async fn list_cards(db: TenantDb) -> Result<Json<Vec<CardView>>, AppError> {
     let mut tx = db.begin(true).await?;
+    if platform_runtime::sandbox::SandboxStore::gift_sandbox_enabled(&mut tx).await? {
+        let docs =
+            platform_runtime::data_api::EntityStore::list(&mut tx, "gift", "gift_cards", "").await?;
+        tx.commit().await?;
+        let rows = docs
+            .into_iter()
+            .map(|doc| {
+                let id = doc
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                CardView {
+                    id: 0,
+                    code: doc
+                        .get("code")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(&id)
+                        .to_string(),
+                    balance: doc.get("balance").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+                    status: doc
+                        .get("status")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("active")
+                        .to_string(),
+                    issued_bill_no: doc
+                        .get("issue_bill_no")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    issued_at: None,
+                }
+            })
+            .collect();
+        return Ok(Json(rows));
+    }
     let rows = sqlx::query_as::<_, CardView>(
         r#"
         SELECT id, code, balance, status, issued_bill_no,
@@ -178,6 +249,25 @@ async fn balance(
 ) -> Result<Json<BalanceView>, AppError> {
     let code = normalize_code(&query.code)?;
     let mut tx = db.begin(true).await?;
+    if platform_runtime::sandbox::SandboxStore::gift_sandbox_enabled(&mut tx).await? {
+        let doc = platform_runtime::sandbox::SandboxStore::gift_card_document(&mut tx, &code)
+            .await?
+            .ok_or_else(|| AppError::NotFound(format!("Gift card {code} was not found.")))?;
+        tx.commit().await?;
+        return Ok(Json(BalanceView {
+            code: doc
+                .get("code")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&code)
+                .to_string(),
+            balance: doc.get("balance").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+            status: doc
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("active")
+                .to_string(),
+        }));
+    }
     let row = sqlx::query_as::<_, (String, i32, String)>(
         "SELECT code, balance, status FROM gift_cards WHERE code = $1",
     )
@@ -195,6 +285,49 @@ async fn balance(
 
 async fn load_liability(db: &TenantDb) -> Result<LiabilityReport, AppError> {
     let mut tx = db.begin(true).await?;
+    if platform_runtime::sandbox::SandboxStore::gift_sandbox_enabled(&mut tx).await? {
+        let docs =
+            platform_runtime::data_api::EntityStore::list(&mut tx, "gift", "gift_cards", "").await?;
+        tx.commit().await?;
+        let rows: Vec<LiabilityRow> = docs
+            .into_iter()
+            .filter_map(|doc| {
+                let status = doc.get("status").and_then(|v| v.as_str()).unwrap_or("active");
+                let balance = doc.get("balance").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                if status != "active" || balance <= 0 {
+                    return None;
+                }
+                let id = doc.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                let code = doc
+                    .get("code")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(id)
+                    .to_string();
+                Some(LiabilityRow {
+                    id: 0,
+                    code,
+                    issued: balance,
+                    balance,
+                    status: status.to_string(),
+                    issued_bill_no: doc
+                        .get("issue_bill_no")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    issued_at: None,
+                })
+            })
+            .collect();
+        let cards = rows.len() as i64;
+        let issued = rows.iter().map(|row| i64::from(row.issued)).sum();
+        let outstanding = rows.iter().map(|row| i64::from(row.balance)).sum();
+        return Ok(LiabilityReport {
+            cards,
+            issued,
+            outstanding,
+            rows,
+        });
+    }
     let rows = sqlx::query_as::<_, LiabilityRow>(
         r#"
         SELECT
@@ -235,6 +368,56 @@ async fn liability(db: TenantDb) -> Result<Json<LiabilityReport>, AppError> {
 async fn void_card(db: TenantDb, Json(body): Json<VoidBody>) -> Result<Json<CardView>, AppError> {
     let code = normalize_code(&body.code)?;
     let mut tx = db.begin(false).await?;
+    if platform_runtime::sandbox::SandboxStore::gift_sandbox_enabled(&mut tx).await? {
+        let mut doc = platform_runtime::sandbox::SandboxStore::gift_card_document(&mut tx, &code)
+            .await?
+            .ok_or_else(|| AppError::NotFound(format!("Gift card {code} was not found.")))?;
+        let status = doc
+            .get("status")
+            .and_then(|v| v.as_str())
+            .unwrap_or("active")
+            .to_string();
+        let balance = doc.get("balance").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+        if status == "void" {
+            tx.commit().await?;
+            return Ok(Json(CardView {
+                id: 0,
+                code: code.clone(),
+                balance: 0,
+                status: "void".into(),
+                issued_bill_no: doc
+                    .get("issue_bill_no")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                issued_at: None,
+            }));
+        }
+        doc["status"] = serde_json::json!("void");
+        doc["balance"] = serde_json::json!(0);
+        let tenant_id = tx.tenant_id;
+        platform_runtime::sandbox::SandboxStore::upsert_gift_card_document(
+            &mut tx,
+            tenant_id,
+            &code,
+            &doc,
+        )
+        .await?;
+        let _ = balance;
+        tx.commit().await?;
+        return Ok(Json(CardView {
+            id: 0,
+            code: code.clone(),
+            balance: 0,
+            status: "void".into(),
+            issued_bill_no: doc
+                .get("issue_bill_no")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            issued_at: None,
+        }));
+    }
     let row = sqlx::query_as::<_, CardView>(
         r#"
         SELECT id, code, balance, status, issued_bill_no,

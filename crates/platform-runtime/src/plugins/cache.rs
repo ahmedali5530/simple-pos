@@ -26,7 +26,11 @@ impl EnabledPlugins {
         }
     }
 
-    pub async fn is_enabled(&self, tenant_id: TenantId, plugin_id: &PluginId) -> Result<bool, AppError> {
+    pub async fn is_enabled(
+        &self,
+        tenant_id: TenantId,
+        plugin_id: &PluginId,
+    ) -> Result<bool, AppError> {
         {
             let guard = self.inner.read().await;
             if let Some(set) = guard.get(&tenant_id) {

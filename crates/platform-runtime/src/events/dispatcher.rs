@@ -39,7 +39,11 @@ pub fn plugin_allows(owner: Option<&str>, enabled: &HashSet<PluginId>) -> bool {
 type Cursor = (chrono::DateTime<chrono::Utc>, Uuid);
 
 impl EventDispatcher {
-    pub fn new(pool: PgPool, handlers: Vec<Arc<dyn EventHandler>>, enabled: Arc<EnabledPlugins>) -> Self {
+    pub fn new(
+        pool: PgPool,
+        handlers: Vec<Arc<dyn EventHandler>>,
+        enabled: Arc<EnabledPlugins>,
+    ) -> Self {
         Self {
             pool,
             handlers,
@@ -117,7 +121,8 @@ impl EventDispatcher {
     async fn drain(&self, tenant_id: TenantId, handler: &dyn EventHandler) -> Result<(), AppError> {
         loop {
             let cursor = self.cursor(tenant_id, handler.subscriber_id()).await?;
-            let mut read = TenantTx::begin_with(&self.pool, tenant_id, Actor::system(), true).await?;
+            let mut read =
+                TenantTx::begin_with(&self.pool, tenant_id, Actor::system(), true).await?;
             let rows: Vec<(Uuid, i32, serde_json::Value, chrono::DateTime<chrono::Utc>)> =
                 sqlx::query_as(
                     r#"
@@ -156,8 +161,14 @@ impl EventDispatcher {
                     TenantTx::begin_with(&self.pool, tenant_id, Actor::system(), false).await?;
                 match handler.handle(&mut tx, &envelope).await {
                     Ok(()) => {
-                        self.advance(tx.conn(), tenant_id, handler.subscriber_id(), id, created_at)
-                            .await?;
+                        self.advance(
+                            tx.conn(),
+                            tenant_id,
+                            handler.subscriber_id(),
+                            id,
+                            created_at,
+                        )
+                        .await?;
                         tx.commit().await?;
                     }
                     Err(err) => {

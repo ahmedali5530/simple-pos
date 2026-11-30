@@ -66,9 +66,7 @@ fn xlsx(rows: &[FiscalSubmission]) -> Result<Vec<u8>, AppError> {
         .set_background_color(Color::RGB(0xE2E8F0));
     let sheet = workbook.add_worksheet();
     sheet.set_name("Fiscal").sheet()?;
-    sheet
-        .write_string(0, 0, "Fiscal submissions")
-        .sheet()?;
+    sheet.write_string(0, 0, "Fiscal submissions").sheet()?;
     for (col, name) in ["Bill #", "Invoice", "Authority", "Status", "When", "Error"]
         .iter()
         .enumerate()

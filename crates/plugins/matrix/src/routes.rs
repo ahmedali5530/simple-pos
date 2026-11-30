@@ -40,10 +40,7 @@ async fn put_item(
     Ok(Json(response))
 }
 
-async fn post_generate(
-    db: TenantDb,
-    Path(item_id): Path<i32>,
-) -> Result<Json<Value>, AppError> {
+async fn post_generate(db: TenantDb, Path(item_id): Path<i32>) -> Result<Json<Value>, AppError> {
     let mut tx = db.begin(false).await?;
     let body = generate(&mut tx, item_id).await?;
     tx.commit().await?;

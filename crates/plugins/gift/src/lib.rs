@@ -2,9 +2,7 @@ use std::sync::Arc;
 
 use platform_kernel::contract::Registrar;
 use platform_kernel::events::PluginEvents;
-use platform_kernel::manifest::{
-    Dependency, PluginManifest, ReportPage, SettingsPage, SlotDecl,
-};
+use platform_kernel::manifest::{Dependency, PluginManifest, ReportPage, SettingsPage, SlotDecl};
 use platform_kernel::migrate::Migration;
 use platform_kernel::permission::Permission;
 use platform_kernel::plugin::Plugin;
@@ -32,10 +30,7 @@ impl Plugin for GiftPlugin {
             Dependency::new("pos", "^0.1"),
             Dependency::new("printing", "^0.1"),
         ];
-        manifest.permissions = vec![
-            Permission::new("gift.read"),
-            Permission::new("gift.write"),
-        ];
+        manifest.permissions = vec![Permission::new("gift.read"), Permission::new("gift.write")];
         // Kept for bills that still carry legacy gift.issue lines.
         manifest.events_consumed = vec!["sales.bill_posted".into()];
         manifest.settings_pages = vec![SettingsPage {
@@ -62,8 +57,11 @@ impl Plugin for GiftPlugin {
     }
 
     fn migrations(&self) -> &'static [Migration] {
-        static MIGRATIONS: &[Migration] =
-            &[Migration::new(1, "gift", include_str!("../migrations/001_gift.sql"))];
+        static MIGRATIONS: &[Migration] = &[Migration::new(
+            1,
+            "gift",
+            include_str!("../migrations/001_gift.sql"),
+        )];
         MIGRATIONS
     }
 
@@ -89,7 +87,10 @@ mod tests {
     fn manifest_declares_tender_slot() {
         let manifest = GiftPlugin.manifest();
         manifest.validate().unwrap();
-        assert!(manifest.events_consumed.iter().any(|e| e == "sales.bill_posted"));
+        assert!(manifest
+            .events_consumed
+            .iter()
+            .any(|e| e == "sales.bill_posted"));
         assert_eq!(manifest.slot_contributions.len(), 1);
         assert_eq!(manifest.slot_contributions[0].contribution, "gift.redeem");
         assert_eq!(manifest.settings_pages.len(), 1);

@@ -1,0 +1,9 @@
+# Matches deny.toml ignores so `cargo audit` CI stays aligned.
+[advisories]
+ignore = [
+  # Transitive via sqlx 0.8 lock metadata (mysql/sqlite); we only enable postgres.
+  "RUSTSEC-2026-0459",
+  "RUSTSEC-2023-0071",
+  # chrono unmaintained; still required by sqlx.
+  "RUSTSEC-2026-0543",
+]

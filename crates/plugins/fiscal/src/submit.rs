@@ -113,7 +113,10 @@ pub async fn ensure_from_event(
     .await
 }
 
-pub async fn load_ok(tx: &mut TenantTx<'_>, bill_no: &str) -> Result<Option<FiscalSubmission>, AppError> {
+pub async fn load_ok(
+    tx: &mut TenantTx<'_>,
+    bill_no: &str,
+) -> Result<Option<FiscalSubmission>, AppError> {
     let row = load_row(tx, bill_no).await?;
     Ok(row.filter(|entry| entry.status == "ok"))
 }
@@ -136,7 +139,10 @@ pub async fn load_row(
     Ok(row)
 }
 
-pub async fn list_recent(tx: &mut TenantTx<'_>, limit: i64) -> Result<Vec<FiscalSubmission>, AppError> {
+pub async fn list_recent(
+    tx: &mut TenantTx<'_>,
+    limit: i64,
+) -> Result<Vec<FiscalSubmission>, AppError> {
     let rows = sqlx::query_as::<_, FiscalSubmission>(
         r#"
         SELECT id, bill_id, bill_no, authority, invoice_no, qr_payload, status, error_message,

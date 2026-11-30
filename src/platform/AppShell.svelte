@@ -27,7 +27,13 @@
     manifest = body
     permissions = body.permissions?.length ? body.permissions : ['*']
     const available = body.available ?? []
-    enabledIds = available.filter((plugin) => plugin.enabled).map((plugin) => plugin.id)
+    const bridged = body.sandbox_bridges ?? []
+    enabledIds = [
+      ...new Set([
+        ...available.filter((plugin) => plugin.enabled).map((plugin) => plugin.id),
+        ...bridged,
+      ]),
+    ]
     compiledIds = available.map((plugin) => plugin.id)
     setEnabledPlugins(enabledIds)
     setCompiledPlugins(compiledIds)

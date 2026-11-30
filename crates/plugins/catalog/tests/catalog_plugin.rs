@@ -4,8 +4,8 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use platform_kernel::context::{Actor, TenantId, TenantTx};
 use platform_kernel::plugin::Plugin;
-use platform_runtime::http::AuthUser;
 use platform_runtime::admin::provision_tenant;
+use platform_runtime::http::AuthUser;
 use platform_runtime::{BootConfig, Platform, PluginStateStore};
 use serde_json::json;
 use tower::ServiceExt;
@@ -35,12 +35,21 @@ async fn boot() -> Platform {
     .expect("boot")
 }
 
-async fn call(platform: &Platform, tenant: TenantId, method: &str, path: &str, body: Option<serde_json::Value>, permissions: Vec<String>) -> StatusCode {
+async fn call(
+    platform: &Platform,
+    tenant: TenantId,
+    method: &str,
+    path: &str,
+    body: Option<serde_json::Value>,
+    permissions: Vec<String>,
+) -> StatusCode {
     let mut builder = Request::builder().method(method).uri(path);
     if body.is_some() {
         builder = builder.header("content-type", "application/json");
     }
-    let mut request = builder.body(Body::from(body.map(|v| v.to_string()).unwrap_or_default())).unwrap();
+    let mut request = builder
+        .body(Body::from(body.map(|v| v.to_string()).unwrap_or_default()))
+        .unwrap();
     request.extensions_mut().insert(AuthUser {
         tenant_id: tenant,
         user_id: 1,
@@ -48,45 +57,81 @@ async fn call(platform: &Platform, tenant: TenantId, method: &str, path: &str, b
         role: "manager".into(),
         permissions,
     });
-    platform.plugin_router().oneshot(request).await.expect("router").status()
+    platform
+        .plugin_router()
+        .oneshot(request)
+        .await
+        .expect("router")
+        .status()
 }
 
 #[tokio::test]
 async fn activation_permissions_and_isolation() {
     let platform = boot().await;
     let suffix = &uuid::Uuid::new_v4().to_string()[..8];
-    let tenant_a = provision_tenant(platform.migration_pool(), &format!("cat-a-{suffix}"), "Catalog A")
-        .await
-        .expect("tenant a");
-    let tenant_b = provision_tenant(platform.migration_pool(), &format!("cat-b-{suffix}"), "Catalog B")
-        .await
-        .expect("tenant b");
+    let tenant_a = provision_tenant(
+        platform.migration_pool(),
+        &format!("cat-a-{suffix}"),
+        "Catalog A",
+    )
+    .await
+    .expect("tenant a");
+    let tenant_b = provision_tenant(
+        platform.migration_pool(),
+        &format!("cat-b-{suffix}"),
+        "Catalog B",
+    )
+    .await
+    .expect("tenant b");
     for tenant in [tenant_a, tenant_b] {
         PluginStateStore::install_missing(platform.runtime_pool(), tenant, &platform.catalog)
             .await
             .expect("install plugins");
     }
 
-    let applied: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM platform_migrations WHERE owner = 'catalog'",
-    )
-    .fetch_one(platform.migration_pool())
-    .await
-    .unwrap();
+    let applied: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM platform_migrations WHERE owner = 'catalog'")
+            .fetch_one(platform.migration_pool())
+            .await
+            .unwrap();
     assert!(applied >= 4, "catalog migrations should be recorded");
 
     let read = vec!["catalog.read".into()];
     let write = vec!["catalog.read".into(), "catalog.write".into()];
     assert_eq!(
-        call(&platform, tenant_a, "GET", "/api/v1/catalog/units", None, read.clone()).await,
+        call(
+            &platform,
+            tenant_a,
+            "GET",
+            "/api/v1/catalog/units",
+            None,
+            read.clone()
+        )
+        .await,
         StatusCode::OK
     );
     assert_eq!(
-        call(&platform, tenant_a, "POST", "/api/v1/catalog/categories", Some(json!({"name": format!("Drinks {suffix}")})), read).await,
+        call(
+            &platform,
+            tenant_a,
+            "POST",
+            "/api/v1/catalog/categories",
+            Some(json!({"name": format!("Drinks {suffix}")})),
+            read
+        )
+        .await,
         StatusCode::FORBIDDEN
     );
     assert_eq!(
-        call(&platform, tenant_a, "GET", "/api/v1/catalog/items", None, vec!["pos.read".into()]).await,
+        call(
+            &platform,
+            tenant_a,
+            "GET",
+            "/api/v1/catalog/items",
+            None,
+            vec!["pos.read".into()]
+        )
+        .await,
         StatusCode::FORBIDDEN
     );
 
@@ -127,7 +172,11 @@ async fn activation_permissions_and_isolation() {
         write,
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "creating a service item should succeed");
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "creating a service item should succeed"
+    );
 
     let mut tx = TenantTx::begin_with(platform.runtime_pool(), tenant_b, Actor::system(), true)
         .await
@@ -142,13 +191,19 @@ async fn activation_permissions_and_isolation() {
 
     let units_a = unit_count(&platform, tenant_a).await;
     let units_b = unit_count(&platform, tenant_b).await;
-    assert!(units_a >= 8 && units_b >= 8, "each tenant gets its own units");
+    assert!(
+        units_a >= 8 && units_b >= 8,
+        "each tenant gets its own units"
+    );
 
     let blocked = platform
         .lifecycle
         .set_enabled(tenant_a, Actor::system(), "catalog", false)
         .await;
-    assert!(blocked.is_err(), "catalog stays on while pos and inventory need it");
+    assert!(
+        blocked.is_err(),
+        "catalog stays on while pos and inventory need it"
+    );
     for plugin in ["reports", "cash", "pos", "inventory"] {
         platform
             .lifecycle
@@ -162,7 +217,15 @@ async fn activation_permissions_and_isolation() {
         .await
         .unwrap();
     assert_eq!(
-        call(&platform, tenant_a, "GET", "/api/v1/catalog/items", None, vec!["*".into()]).await,
+        call(
+            &platform,
+            tenant_a,
+            "GET",
+            "/api/v1/catalog/items",
+            None,
+            vec!["*".into()]
+        )
+        .await,
         StatusCode::NOT_FOUND
     );
     platform
@@ -171,7 +234,15 @@ async fn activation_permissions_and_isolation() {
         .await
         .unwrap();
     assert_eq!(
-        call(&platform, tenant_a, "GET", "/api/v1/catalog/items", None, vec!["*".into()]).await,
+        call(
+            &platform,
+            tenant_a,
+            "GET",
+            "/api/v1/catalog/items",
+            None,
+            vec!["*".into()]
+        )
+        .await,
         StatusCode::OK
     );
 }

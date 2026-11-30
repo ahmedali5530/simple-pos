@@ -1,0 +1,135 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://chaska.local/schemas/declarative-package.v1.json",
+  "title": "Chaska declarative package manifest v3",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["manifest_version", "id", "name", "version", "kernel", "tier"],
+  "properties": {
+    "manifest_version": { "const": 3 },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$",
+      "minLength": 2,
+      "maxLength": 64
+    },
+    "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+([-+][0-9A-Za-z.-]+)?$"
+    },
+    "kernel": { "type": "string", "minLength": 1 },
+    "description": { "type": "string", "maxLength": 500 },
+    "tier": { "const": "declarative" },
+    "permissions": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1, "maxLength": 128 },
+      "uniqueItems": true,
+      "default": []
+    },
+    "on_failure": {
+      "type": "string",
+      "enum": ["skip", "block_sale"],
+      "default": "skip"
+    },
+    "custom_fields": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/customField" },
+      "default": []
+    },
+    "price_rules": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/priceRule" },
+      "default": []
+    },
+    "print_templates": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/printTemplate" },
+      "default": []
+    },
+    "report_definitions": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/reportDefinition" },
+      "default": []
+    },
+    "package": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "checksum": { "type": "string" },
+        "assets": { "type": "string" }
+      }
+    }
+  },
+  "$defs": {
+    "customField": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entity", "name", "label", "type"],
+      "properties": {
+        "entity": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+        "label": { "type": "string", "minLength": 1 },
+        "type": { "type": "string", "enum": ["text", "int", "bool", "money"] },
+        "required": { "type": "boolean", "default": false }
+      }
+    },
+    "priceRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "label", "when", "effect"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "label": { "type": "string", "minLength": 1 },
+        "when": { "$ref": "#/$defs/ruleWhen" },
+        "effect": { "$ref": "#/$defs/ruleEffect" },
+        "permission": {
+          "type": "string",
+          "default": "sales.price_rules.apply"
+        }
+      }
+    },
+    "ruleWhen": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "always": { "type": "boolean" },
+        "days_of_week": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 0, "maximum": 6 },
+          "uniqueItems": true
+        },
+        "min_subtotal": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "ruleEffect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "percent_off_total" },
+        "percent": { "type": "integer", "minimum": 1, "maximum": 100 }
+      }
+    },
+    "printTemplate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "label", "body"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "label": { "type": "string", "minLength": 1 },
+        "body": { "type": "string" }
+      }
+    },
+    "reportDefinition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "label"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "label": { "type": "string", "minLength": 1 },
+        "description": { "type": "string" }
+      }
+    }
+  }
+}

@@ -29,6 +29,10 @@ impl EventHandler for IssueCards {
         if envelope.version < 3 {
             return Ok(());
         }
+        // Phase 8: host `sandbox_gift` owns issue into plugin_entity_rows when enabled.
+        if platform_runtime::sandbox::SandboxStore::gift_sandbox_enabled(tx).await? {
+            return Ok(());
+        }
         let event: BillPostedV4 = serde_json::from_value(envelope.payload.clone())
             .map_err(|error| AppError::BadRequest(format!("invalid sales event: {error}")))?;
         apply_bill(tx, &event).await
@@ -49,13 +53,19 @@ async fn apply_bill(tx: &mut TenantTx<'_>, event: &BillPostedV4) -> Result<(), A
         let code = match normalize_code(&line.reference) {
             Ok(code) => code,
             Err(_) => {
-                warn!(bill_id = event.bill_id, line_index, "gift issue line has no card code");
+                warn!(
+                    bill_id = event.bill_id,
+                    line_index, "gift issue line has no card code"
+                );
                 continue;
             }
         };
         let amount = line.amount.max(0) as i32;
         if amount < 1 {
-            warn!(bill_id = event.bill_id, line_index, "gift issue line has no value");
+            warn!(
+                bill_id = event.bill_id,
+                line_index, "gift issue line has no value"
+            );
             continue;
         }
         let existing: Option<(i32, String)> =

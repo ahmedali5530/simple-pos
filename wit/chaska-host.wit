@@ -1,0 +1,55 @@
+// Frozen host surface for Tier B sandboxed plugins. Package version 0.1.0.
+// Breaking changes require a new package version (e.g. chaska:host@0.2.0).
+package chaska:host@0.1.0;
+
+interface log {
+  enum level { debug, info, warn, error }
+  log: func(level: level, message: string);
+}
+
+interface settings {
+  /// Plugin-scoped settings document (JSON text).
+  get: func() -> result<string, string>;
+  put: func(document: string) -> result<_, string>;
+}
+
+interface events {
+  /// Deliver a domain event the plugin subscribed to in its manifest.
+  /// `type` is e.g. `sales.bill_posted`; `payload` is JSON text.
+  handle: func(type: string, version: u16, payload: string) -> result<_, string>;
+}
+
+interface capabilities {
+  /// Invoke a host capability the plugin was granted.
+  invoke: func(id: string, input: string) -> result<string, string>;
+}
+
+interface entities {
+  /// CRUD against host-owned rows for entities declared in the manifest.
+  /// Never raw SQL. `document` / results are JSON text.
+  list: func(entity: string, query: string) -> result<string, string>;
+  get: func(entity: string, id: string) -> result<string, string>;
+  upsert: func(entity: string, document: string) -> result<string, string>;
+  delete: func(entity: string, id: string) -> result<_, string>;
+}
+
+interface http {
+  /// Allowlisted egress only (host proxy enforces manifest hosts).
+  fetch: func(method: string, url: string, headers: string, body: string) -> result<string, string>;
+}
+
+interface hooks {
+  /// Pure bill adjustment: draft JSON in, adjustments JSON out.
+  /// Host enforces CPU fuel / wall deadline and forbids I/O inside the call.
+  adjust-bill: func(draft: string) -> result<string, string>;
+}
+
+world plugin {
+  import log;
+  import settings;
+  import capabilities;
+  import entities;
+  import http;
+  export events;
+  export hooks;
+}

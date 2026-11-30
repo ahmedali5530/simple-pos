@@ -1,0 +1,37 @@
+{
+  "manifest_version": 3,
+  "id": "gift",
+  "name": "Gift Cards (sandbox)",
+  "version": "0.1.0",
+  "kernel": "^1.0",
+  "description": "Phase 8 Tier B gift sale path: adjust-bill, tender apply, bill_posted issue via host entities.",
+  "tier": "sandbox",
+  "permissions": ["gift.read", "gift.write", "sales.price_rules.apply"],
+  "events": [{ "type": "sales.bill_posted", "version": 4 }],
+  "hooks": [
+    {
+      "id": "gift.adjust",
+      "kind": "adjust_bill",
+      "on_failure": "block_sale",
+      "cpu_ms": 25
+    }
+  ],
+  "http_allowlist": [],
+  "entities": [
+    { "name": "gift_cards", "fields": [] },
+    { "name": "gift_ledger", "fields": [] }
+  ],
+  "settings_schema": {
+    "type": "object",
+    "properties": {
+      "redeem_hint": { "type": "string", "title": "Redeem hint" }
+    }
+  },
+  "ui": {
+    "settings_pages": [{ "id": "gift", "label": "Gift sandbox", "schema": "settings" }]
+  },
+  "package": {
+    "wasm": "plugin.wasm",
+    "ui": "ui/"
+  }
+}

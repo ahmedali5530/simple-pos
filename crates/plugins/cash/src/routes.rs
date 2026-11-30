@@ -25,9 +25,9 @@ async fn current_sales(
 }
 
 async fn desk(db: TenantDb) -> Result<Json<CashDesk>, AppError> {
-    let provider = db.provider::<SalesQueryProvider>().ok_or_else(|| {
-        AppError::Conflict("Point of Sale is not enabled.".into())
-    })?;
+    let provider = db
+        .provider::<SalesQueryProvider>()
+        .ok_or_else(|| AppError::Conflict("Point of Sale is not enabled.".into()))?;
     let mut tx = db.begin(true).await?;
     let sales = current_sales(&provider, &mut tx, false).await?;
     let desk = cash_desk(tx.transaction(), sales).await?;
@@ -64,9 +64,9 @@ async fn save(
         .actor()
         .user_id
         .ok_or_else(|| AppError::Unauthorized("Sign in before closing the till.".into()))?;
-    let provider = db.provider::<SalesQueryProvider>().ok_or_else(|| {
-        AppError::Conflict("Point of Sale is not enabled.".into())
-    })?;
+    let provider = db
+        .provider::<SalesQueryProvider>()
+        .ok_or_else(|| AppError::Conflict("Point of Sale is not enabled.".into()))?;
     let user_name = db.actor().name.clone();
     let mut tx = db.begin(false).await?;
     let sales = current_sales(&provider, &mut tx, true).await?;
