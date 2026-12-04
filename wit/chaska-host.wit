@@ -1,4 +1,5 @@
-// Frozen host surface for Tier B sandboxed plugins. Package version 0.1.0.
+// Host surface for Tier B sandboxed plugins. Package version 0.1.0.
+// Function names avoid WIT reserved words (`list`, `type`, …).
 // Breaking changes require a new package version (e.g. chaska:host@0.2.0).
 package chaska:host@0.1.0;
 
@@ -15,8 +16,8 @@ interface settings {
 
 interface events {
   /// Deliver a domain event the plugin subscribed to in its manifest.
-  /// `type` is e.g. `sales.bill_posted`; `payload` is JSON text.
-  handle: func(type: string, version: u16, payload: string) -> result<_, string>;
+  /// `event-type` is e.g. `sales.bill_posted`; `payload` is JSON text.
+  handle: func(event-type: string, version: u16, payload: string) -> result<_, string>;
 }
 
 interface capabilities {
@@ -27,10 +28,10 @@ interface capabilities {
 interface entities {
   /// CRUD against host-owned rows for entities declared in the manifest.
   /// Never raw SQL. `document` / results are JSON text.
-  list: func(entity: string, query: string) -> result<string, string>;
-  get: func(entity: string, id: string) -> result<string, string>;
-  upsert: func(entity: string, document: string) -> result<string, string>;
-  delete: func(entity: string, id: string) -> result<_, string>;
+  list-entities: func(entity: string, query: string) -> result<string, string>;
+  get-entity: func(entity: string, id: string) -> result<string, string>;
+  upsert-entity: func(entity: string, document: string) -> result<string, string>;
+  delete-entity: func(entity: string, id: string) -> result<_, string>;
 }
 
 interface http {

@@ -21,7 +21,7 @@ pub trait HostCallbacks: Send {
     }
 }
 
-/// When true, entity/capability/http calls fail (pure adjust-bill).
+/// When true, entity writes / settings.put / capabilities / http fail (pure adjust-bill).
 #[derive(Debug, Clone, Copy)]
 pub struct PureMode(pub bool);
 
@@ -43,6 +43,9 @@ impl HostCallbacks for MemoryHost {
     }
 
     fn settings_put(&self, document: &str) -> Result<(), String> {
+        if self.pure {
+            return Err("settings.put disabled in pure adjust-bill".into());
+        }
         *self.settings.lock().map_err(|e| e.to_string())? = document.to_string();
         Ok(())
     }
@@ -51,7 +54,7 @@ impl HostCallbacks for MemoryHost {
         if self.pure {
             return Err("capabilities disabled in pure adjust-bill".into());
         }
-        Err("no capabilities registered".into())
+        Err("capabilities.invoke is not allowlisted for this package".into())
     }
 
     fn entity_list(&self, entity: &str, _query: &str) -> Result<String, String> {
@@ -104,5 +107,18 @@ impl HostCallbacks for MemoryHost {
             .map_err(|e| e.to_string())?
             .remove(&(entity.to_string(), id.to_string()));
         Ok(())
+    }
+
+    fn http_fetch(
+        &self,
+        _method: &str,
+        _url: &str,
+        _headers: &str,
+        _body: &str,
+    ) -> Result<String, String> {
+        if self.pure {
+            return Err("http disabled in pure adjust-bill".into());
+        }
+        Err("http.fetch is not allowlisted for this package".into())
     }
 }

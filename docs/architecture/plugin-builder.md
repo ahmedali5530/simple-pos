@@ -1,7 +1,11 @@
 # Plugin builder (production)
 
 Spec-first builder under **Settings → Plugin builder** (`/settings/builder`). Runs on the live
-shop-api. Prefers declarative recipes; never auto-enables installs.
+shop-api. Prefers **declarative** recipes; never auto-enables installs.
+
+**Sandbox codegen (emit `.wasm` / WIT guests from the builder) is deferred** until Tier B host
+hardening (component ABI, limits, signing, upload install) is complete. The LLM/stub path today
+produces declarative manifests only.
 
 ## Draft sources
 

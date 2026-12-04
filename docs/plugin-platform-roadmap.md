@@ -165,18 +165,18 @@ Pure **code** hooks live here (not in Phase 7). A sandboxed `adjust-bill` can re
 beyond what data-driven price rules allow. See [architecture/wasm-packages.md](architecture/wasm-packages.md).
 
 - [x] Freeze host surface ([wit/chaska-host.wit](../wit/chaska-host.wit) `chaska:host@0.1.0`).
-- [x] Wasmtime host (`platform-wasm`): fuel-limited invokes, pure `adjust-bill`, events + tender
-  via native/WASM guests; thin `plugin_entity_rows` store.
-- [x] Port gift sale path as Tier B proof (`fixtures/wasm-gift`, `NativeGiftGuest`); host-owned
-  tender/issue + `sandbox_bridges` keep Gift HTTP/UI reachable; Tier A SQL skipped when sandbox
-  `gift` is enabled.
+- [x] Wasmtime **component** host (`platform-wasm` + wit-bindgen): fuel/memory/epoch/output caps,
+  pure `adjust-bill`, store-scoped host data; `capabilities`/`http` trap until allowlisted.
+- [x] Real Rust gift guest component (`crates/guests/adjust-bill-gift` → `fixtures/wasm-gift/plugin.wasm`);
+  `NativeGiftGuest` only as deprecated fallback when wasm is absent; host-owned tender/issue +
+  `sandbox_bridges` keep Gift HTTP/UI reachable.
 
 ## Phase 9: plugin data API
 
 See [architecture/plugin-data-api.md](architecture/plugin-data-api.md).
 
 - [x] Host-owned entities, settings, and key-value access (no raw SQL from plugins).
-- [x] Per-plugin Postgres schema with RLS and a dedicated DB role.
+- [x] Per-plugin Postgres schema with RLS and a dedicated DB role; guest DataAPI uses `SET LOCAL ROLE`.
 - [x] Custom fields (JSONB) on core entities for the common “one more field” case.
 
 ## Phase 10: UI tiers
@@ -192,24 +192,27 @@ See [architecture/plugin-ui.md](architecture/plugin-ui.md).
 See [architecture/package-signing.md](architecture/package-signing.md).
 
 - [x] Signed archives (manifest, `.wasm`, UI assets, checksum); verify at install and load.
-- [x] Registry + Android-style permission prompt; new permissions require re-approval.
-- [x] Aim for reproducible builds.
+- [x] `CHASKA_REQUIRE_SIGNED_PACKAGES`; richer `SIGNATURE` metadata; reject unknown kids; no-downgrade.
+- [x] Registry + multipart upload + Android-style permission prompt; new permissions require re-approval.
+- [x] Aim for reproducible builds. Dev signing secret in `fixtures/signing/` is **CI/dev only**.
 
 ## Phase 12: AI builder
 
 See [architecture/plugin-builder.md](architecture/plugin-builder.md) and
 [architecture/extension-points.md](architecture/extension-points.md).
 
-Only after Phase 8. Spec-first (manifest, permissions, entities, hooks) with a plain-language
-summary; prefer declarative recipes; TypeScript → component; sandboxed build; automated checks;
-staging/dry-run; human approve; install disabled with one-click rollback. Builder sees schemas, not
-production rows. Fiscal submission, payment settlement, and user management stay first-party only.
+Spec-first (manifest, permissions, entities, hooks) with a plain-language summary; prefer
+**declarative** recipes. **Sandbox WASM codegen from the builder is deferred** until component ABI,
+limits, signing, and upload install are hardened (this sprint). TypeScript → component (jco) is a
+follow-on guest language after the Rust guest proof. Builder sees schemas, not production rows.
+Fiscal submission, payment settlement, and user management stay first-party only.
 
 - [x] Spec-first builder UI with deterministic draft stub (pluggable LLM later).
 - [x] OpenAI-compatible LLM draft when `CHASKA_BUILDER_LLM_URL` is set (stub fallback otherwise).
-- [x] Staging / dry-run / approve (disabled) / rollback pipeline.
+- [x] Staging / dry-run / approve (disabled) / rollback pipeline (declarative).
 - [x] Schema-only builder context + fiscal/payment/user denylist.
 - [x] Slim default product (gift/fiscal/matrix/mobile/payments/tailor opt-in only).
+- [ ] Emit WIT-compliant sandbox guest stubs + signed packages (after hardening).
 
 ## Threat model
 

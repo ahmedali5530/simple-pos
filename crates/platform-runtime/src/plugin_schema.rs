@@ -32,6 +32,32 @@ pub fn role_name(plugin_id: &str) -> Result<String, AppError> {
     Ok(format!("plugin_{}", sanitize_plugin_ident(plugin_id)?))
 }
 
+/// Assume the provisioned plugin role for guest-originated DataAPI work.
+/// Prefer pairing with [`reset_role`]. `SET LOCAL ROLE` also clears on commit/rollback.
+pub async fn assume_plugin_role(
+    tx: &mut platform_kernel::context::TenantTx<'_>,
+    plugin_id: &str,
+) -> Result<(), AppError> {
+    let role = role_name(plugin_id)?;
+    sqlx::query(&format!("SET LOCAL ROLE {role}"))
+        .execute(tx.conn())
+        .await
+        .map_err(|e| {
+            AppError::BadRequest(format!(
+                "failed to assume plugin role {role}: {e} (ensure platform_app is a member)"
+            ))
+        })?;
+    Ok(())
+}
+
+pub async fn reset_role(tx: &mut platform_kernel::context::TenantTx<'_>) -> Result<(), AppError> {
+    sqlx::query("RESET ROLE")
+        .execute(tx.conn())
+        .await
+        .map_err(|e| AppError::BadRequest(format!("RESET ROLE failed: {e}")))?;
+    Ok(())
+}
+
 /// Create schema + entity_rows table + NOLOGIN role for a sandbox/plugin package.
 /// Safe to call repeatedly. Requires admin/owner pool.
 pub async fn provision(

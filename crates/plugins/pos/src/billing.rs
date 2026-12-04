@@ -645,6 +645,18 @@ pub async fn post_bill_tx(
         tx,
         platform_runtime::bill_pipeline::BillAdjustInput {
             line_amounts: amounts,
+            lines: prepared
+                .iter()
+                .map(|sale| platform_runtime::bill_pipeline::PipelineLine {
+                    amount: sale.amount,
+                    source: Some(sale.source.clone()),
+                    reference: if sale.reference.is_empty() {
+                        None
+                    } else {
+                        Some(sale.reference.clone())
+                    },
+                })
+                .collect(),
             total,
             tenders: tender_inputs
                 .iter()

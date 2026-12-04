@@ -3,7 +3,7 @@ name = "platform-wasm"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "Tier B Wasmtime host for chaska:host@0.1.0"
+description = "Tier B Wasmtime component host for chaska:host@0.1.0"
 
 [dependencies]
 platform-declarative = { path = "../platform-declarative" }
@@ -11,7 +11,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 tracing = "0.1"
-wasmtime = { version = "28", default-features = false, features = ["cranelift", "runtime", "gc"] }
+wasmtime = { version = "28", default-features = false, features = ["cranelift", "runtime", "component-model", "gc", "gc-drc"] }
 
 [dev-dependencies]
 serde_json = "1"

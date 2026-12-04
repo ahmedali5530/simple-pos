@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+name = "adjust-bill-gift"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Tier B gift guest component (chaska:host@0.1.0 adjust-bill + events)"
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+wit-bindgen = { version = "0.41", default-features = false, features = ["macros", "realloc"] }
+serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+serde_json = { version = "1", default-features = false, features = ["alloc"] }
+
+[profile.release]
+opt-level = "s"
+lto = true

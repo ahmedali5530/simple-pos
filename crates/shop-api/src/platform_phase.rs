@@ -1,7 +1,7 @@
 //! Phase 10–12 HTTP handlers (plugin UI, entities, registry, builder).
 
 use axum::{
-    extract::{Path, State},
+    extract::{Multipart, Path, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     Json,
@@ -10,6 +10,7 @@ use platform_kernel::error::AppError;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::tenant::request_tenant;
 use crate::{lift_platform, ApiError, AppState};
 
 pub async fn get_plugin_ui_asset(
@@ -62,9 +63,10 @@ pub async fn list_plugin_entities(
     State(state): State<AppState>,
     Path((plugin_id, entity)): Path<(String, String)>,
 ) -> Result<Json<Value>, ApiError> {
+    let tenant_id = request_tenant();
     let mut tx = platform_kernel::context::TenantTx::begin_with(
         &state.pool,
-        platform_kernel::context::TenantId::DEFAULT,
+        tenant_id,
         platform_kernel::context::Actor::system(),
         true,
     )
@@ -84,9 +86,10 @@ pub async fn get_plugin_entity(
     State(state): State<AppState>,
     Path((plugin_id, entity, id)): Path<(String, String, String)>,
 ) -> Result<Json<Value>, ApiError> {
+    let tenant_id = request_tenant();
     let mut tx = platform_kernel::context::TenantTx::begin_with(
         &state.pool,
-        platform_kernel::context::TenantId::DEFAULT,
+        tenant_id,
         platform_kernel::context::Actor::system(),
         true,
     )
@@ -107,9 +110,10 @@ pub async fn upsert_plugin_entity(
     Path((plugin_id, entity)): Path<(String, String)>,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, ApiError> {
+    let tenant_id = request_tenant();
     let mut tx = platform_kernel::context::TenantTx::begin_with(
         &state.pool,
-        platform_kernel::context::TenantId::DEFAULT,
+        tenant_id,
         platform_kernel::context::Actor::system(),
         false,
     )
@@ -117,7 +121,7 @@ pub async fn upsert_plugin_entity(
     .map_err(|err| ApiError(lift_platform(err)))?;
     let saved = platform_runtime::data_api::EntityStore::upsert(
         &mut tx,
-        platform_kernel::context::TenantId::DEFAULT,
+        tenant_id,
         &plugin_id,
         &entity,
         &body,
@@ -135,9 +139,10 @@ pub async fn delete_plugin_entity(
     State(state): State<AppState>,
     Path((plugin_id, entity, id)): Path<(String, String, String)>,
 ) -> Result<StatusCode, ApiError> {
+    let tenant_id = request_tenant();
     let mut tx = platform_kernel::context::TenantTx::begin_with(
         &state.pool,
-        platform_kernel::context::TenantId::DEFAULT,
+        tenant_id,
         platform_kernel::context::Actor::system(),
         false,
     )
@@ -203,7 +208,87 @@ pub async fn post_platform_registry_install(
         )
         .await;
     }
+    let tenant_id = request_tenant();
+    let _ = platform_runtime::sandbox::SandboxStore::sync_from_disk(&state.pool, tenant_id).await;
+    let _ =
+        platform_runtime::declarative::DeclarativeStore::sync_from_disk(&state.pool, tenant_id)
+            .await;
     Ok(Json(json!({ "installed": installed, "enabled": false })))
+}
+
+pub async fn post_platform_registry_upload(
+    State(state): State<AppState>,
+    mut multipart: Multipart,
+) -> Result<Json<Value>, ApiError> {
+    let mut filename = "upload.chaska".to_string();
+    let mut bytes: Option<Vec<u8>> = None;
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| ApiError(AppError::BadRequest(e.to_string())))?
+    {
+        let name = field.name().unwrap_or("").to_string();
+        if name == "file" || name == "package" || name.is_empty() {
+            if let Some(fname) = field.file_name().map(|s| s.to_string()) {
+                filename = fname;
+            }
+            bytes = Some(
+                field
+                    .bytes()
+                    .await
+                    .map_err(|e| ApiError(AppError::BadRequest(e.to_string())))?
+                    .to_vec(),
+            );
+        }
+    }
+    let bytes = bytes.ok_or_else(|| {
+        ApiError(AppError::BadRequest(
+            "multipart field `file` with a .chaska archive is required".into(),
+        ))
+    })?;
+    if bytes.len() > 32 * 1024 * 1024 {
+        return Err(ApiError(AppError::BadRequest(
+            "upload exceeds 32 MiB limit".into(),
+        )));
+    }
+    let result = platform_runtime::registry::store_and_install_upload(&bytes, &filename)
+        .await
+        .map_err(|e| ApiError(lift_platform(e)))?;
+    if let Some(platform) = &state.platform {
+        if let Some(manifest) = result.get("manifest") {
+            let entities = manifest
+                .get("entities")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let id = manifest
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("upload");
+            let _ = platform_runtime::plugin_schema::provision(
+                &platform.migration_pool,
+                id,
+                &entities,
+            )
+            .await;
+        }
+    }
+    let tenant_id = request_tenant();
+    let synced_sandbox =
+        platform_runtime::sandbox::SandboxStore::sync_from_disk(&state.pool, tenant_id)
+            .await
+            .map_err(|e| ApiError(lift_platform(e)))?;
+    let synced_decl =
+        platform_runtime::declarative::DeclarativeStore::sync_from_disk(&state.pool, tenant_id)
+            .await
+            .map_err(|e| ApiError(lift_platform(e)))?;
+    Ok(Json(json!({
+        "upload": result,
+        "synced_sandbox": synced_sandbox,
+        "synced_declarative": synced_decl,
+        "enabled": false,
+        "next": "Open Plugins → grant permissions → On",
+    })))
 }
 
 pub async fn get_builder_context() -> Result<Json<Value>, ApiError> {
@@ -243,9 +328,10 @@ pub async fn delete_builder_draft(
         "installed" => {
             let discarded = platform_runtime::builder::discard_installed(&id)
                 .map_err(|e| ApiError(lift_platform(e)))?;
+            let tenant_id = request_tenant();
             let mut tx = platform_kernel::context::TenantTx::begin_with(
                 &state.pool,
-                platform_kernel::context::TenantId::DEFAULT,
+                tenant_id,
                 platform_kernel::context::Actor::system(),
                 false,
             )
@@ -254,7 +340,7 @@ pub async fn delete_builder_draft(
             // Ignore NotFound if never synced to DB.
             let _ = platform_runtime::declarative::DeclarativeStore::delete_package(
                 &mut tx,
-                platform_kernel::context::TenantId::DEFAULT,
+                tenant_id,
                 &id,
             )
             .await;
@@ -328,15 +414,16 @@ pub async fn post_builder_approve(
         .await
         .map_err(|e| ApiError(lift_platform(e)))?;
     // Sync disk → DB so Plugins lists the package without an API restart.
+    let tenant_id = request_tenant();
     let synced = platform_runtime::declarative::DeclarativeStore::sync_from_disk(
         &state.pool,
-        platform_kernel::context::TenantId::DEFAULT,
+        tenant_id,
     )
     .await
     .map_err(|e| ApiError(lift_platform(e)))?;
     let sandbox_synced = platform_runtime::sandbox::SandboxStore::sync_from_disk(
         &state.pool,
-        platform_kernel::context::TenantId::DEFAULT,
+        tenant_id,
     )
     .await
     .map_err(|e| ApiError(lift_platform(e)))?;

@@ -25,6 +25,7 @@ mod embedded;
 
 mod compose;
 mod platform_phase;
+mod tenant;
 
 #[cfg(feature = "web")]
 #[derive(rust_embed::RustEmbed)]
@@ -647,6 +648,10 @@ fn build_router_inner(pool: PgPool, platform: Option<std::sync::Arc<PlatformStat
             post(platform_phase::post_platform_registry_install),
         )
         .route(
+            "/api/v1/platform/registry/upload",
+            post(platform_phase::post_platform_registry_upload),
+        )
+        .route(
             "/api/v1/platform/builder/context",
             get(platform_phase::get_builder_context),
         )
@@ -1233,7 +1238,7 @@ async fn get_platform_manifest(
     };
     let user = platform_runtime::http::auth::resolve_session(&state.pool, &session_token(&headers))
         .await?;
-    let tenant_id = platform_kernel::context::TenantId::DEFAULT;
+    let tenant_id = tenant::request_tenant();
     let enabled = platform
         .enabled
         .ids(tenant_id)
@@ -1376,7 +1381,7 @@ async fn put_platform_declarative(
     let user = platform_runtime::http::auth::resolve_session(&state.pool, &session_token(&headers))
         .await
         .map_err(|err| ApiError(err).into_response())?;
-    let tenant_id = platform_kernel::context::TenantId::DEFAULT;
+    let tenant_id = tenant::request_tenant();
     let mut tx =
         platform_kernel::context::TenantTx::begin_with(&state.pool, tenant_id, user.actor(), false)
             .await
@@ -1419,7 +1424,7 @@ async fn put_platform_sandbox(
     let user = platform_runtime::http::auth::resolve_session(&state.pool, &session_token(&headers))
         .await
         .map_err(|err| ApiError(err).into_response())?;
-    let tenant_id = platform_kernel::context::TenantId::DEFAULT;
+    let tenant_id = tenant::request_tenant();
     let mut tx =
         platform_kernel::context::TenantTx::begin_with(&state.pool, tenant_id, user.actor(), false)
             .await
@@ -1488,7 +1493,7 @@ async fn get_plugin_kv(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let mut tx = platform_kernel::context::TenantTx::begin_with(
         &state.pool,
-        platform_kernel::context::TenantId::DEFAULT,
+        tenant::request_tenant(),
         platform_kernel::context::Actor::system(),
         true,
     )
@@ -1509,23 +1514,18 @@ async fn put_plugin_kv(
     Path((plugin_id, key)): Path<(String, String)>,
     Json(body): Json<serde_json::Value>,
 ) -> Result<StatusCode, ApiError> {
+    let tenant_id = tenant::request_tenant();
     let mut tx = platform_kernel::context::TenantTx::begin_with(
         &state.pool,
-        platform_kernel::context::TenantId::DEFAULT,
+        tenant_id,
         platform_kernel::context::Actor::system(),
         false,
     )
     .await
     .map_err(|err| ApiError(lift_platform(err)))?;
-    platform_runtime::data_api::KvStore::put(
-        &mut tx,
-        platform_kernel::context::TenantId::DEFAULT,
-        &plugin_id,
-        &key,
-        &body,
-    )
-    .await
-    .map_err(|err| ApiError(lift_platform(err)))?;
+    platform_runtime::data_api::KvStore::put(&mut tx, tenant_id, &plugin_id, &key, &body)
+        .await
+        .map_err(|err| ApiError(lift_platform(err)))?;
     tx.commit()
         .await
         .map_err(|err| ApiError(lift_platform(err)))?;
@@ -1538,7 +1538,7 @@ async fn delete_plugin_kv(
 ) -> Result<StatusCode, ApiError> {
     let mut tx = platform_kernel::context::TenantTx::begin_with(
         &state.pool,
-        platform_kernel::context::TenantId::DEFAULT,
+        tenant::request_tenant(),
         platform_kernel::context::Actor::system(),
         false,
     )

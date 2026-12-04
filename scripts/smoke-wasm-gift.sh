@@ -12,12 +12,19 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "== unit: platform-wasm gift guest =="
-cargo test -p platform-wasm --lib --quiet
+echo "== build gift component guest =="
+rustup target add wasm32-unknown-unknown >/dev/null
+cargo xtask plugins build-guest adjust-bill-gift
+test -f "$FIXTURE/plugin.wasm"
 
-echo "== install-wasm fixture =="
+echo "== unit: platform-wasm gift guest + hostile =="
+cargo test -p platform-wasm --quiet
+cargo test -p platform-wasm --test hostile_sandbox --quiet
+
+echo "== install-wasm fixture (real plugin.wasm) =="
 cargo xtask plugins install-wasm "$FIXTURE" --force --enable
 test -f "$INSTALLED/manifest.json"
+test -f "$INSTALLED/plugin.wasm"
 test -f "$INSTALLED/enabled.json"
 grep -q '"tier": "sandbox"' "$INSTALLED/manifest.json"
 

@@ -38,8 +38,10 @@ enable in Plugins with permission grants.
 
 ## Sandbox / WASM
 
-WIT `adjust-bill`, entities, settings, KV (Phase 8–10). Gift-style tenders may ship as optional
-sandbox packages; Tier A gift/payments/fiscal are **not** in the default product.
+Component-model guests export WIT `adjust-bill` / events; entities, settings, KV via host
+imports (DataAPI). Gift-style tenders may ship as optional sandbox packages; Tier A
+gift/payments/fiscal are **not** in the default product. Bill draft JSON includes **lines**
+(not an empty stub). `before_adjust` / `after_adjust` remain reserved no-ops until product hooks land.
 
 ## Denylist (builder + policy)
 

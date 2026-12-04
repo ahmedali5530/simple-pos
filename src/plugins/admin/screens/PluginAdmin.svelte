@@ -253,6 +253,32 @@
     }
   }
 
+  let uploadBusy = $state(false)
+
+  async function uploadChaska(event: Event) {
+    const input = event.currentTarget as HTMLInputElement
+    const file = input.files?.[0]
+    if (!file) return
+    uploadBusy = true
+    try {
+      const body = new FormData()
+      body.append('file', file, file.name)
+      const result = await request<{ upload?: { manifest?: { id?: string; version?: string } } }>(
+        '/api/v1/platform/registry/upload',
+        { method: 'POST', body },
+      )
+      const id = result.upload?.manifest?.id ?? file.name
+      toast.success(`Uploaded ${id} (disabled — grant permissions, then turn On).`)
+      await loadRegistry()
+      window.dispatchEvent(new Event('plugins-changed'))
+    } catch (error) {
+      toastError(error, 'Upload failed.')
+    } finally {
+      uploadBusy = false
+      input.value = ''
+    }
+  }
+
   async function createToken() {
     if (!tokenName.trim()) {
       toast.error('Enter a token name.')
@@ -394,9 +420,20 @@
 
   <h2>Package registry</h2>
   <p class="hint">
-    Signed <code>.chaska</code> archives under <code>packages/registry/</code>. Install leaves the
-    package disabled until permissions are granted.
+    Signed <code>.chaska</code> archives under <code>packages/registry/</code>. Upload or install
+    leaves the package disabled until permissions are granted (no API restart).
   </p>
+  <div class="sheet-actions">
+    <label class="hint">
+      Upload <code>.chaska</code>
+      <input
+        type="file"
+        accept=".chaska,application/zip"
+        disabled={uploadBusy}
+        onchange={uploadChaska}
+      />
+    </label>
+  </div>
   <ul class="plugin-list">
     {#each registry as row (row.path ?? `${row.id}@${row.version}`)}
       <li>

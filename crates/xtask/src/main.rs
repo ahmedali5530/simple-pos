@@ -51,8 +51,62 @@ fn plugins(args: &[String]) -> Result<()> {
         "gen-key" => gen_key(rest),
         "sign" => sign_pkg(rest),
         "verify" => verify_pkg(rest),
+        "build-guest" => build_guest(rest),
         other => bail!("unknown command `plugins {other}`; run `cargo xtask` for help"),
     }
+}
+
+fn build_guest(args: &[String]) -> Result<()> {
+    let name = args.first().map(String::as_str).unwrap_or("adjust-bill-gift");
+    let guest_dir = root().join("crates/guests").join(name);
+    if !guest_dir.join("Cargo.toml").is_file() {
+        bail!("guest crate not found at {}", guest_dir.display());
+    }
+    let status = Command::new("cargo")
+        .args([
+            "build",
+            "--target",
+            "wasm32-unknown-unknown",
+            "--release",
+            "--manifest-path",
+        ])
+        .arg(guest_dir.join("Cargo.toml"))
+        .current_dir(root())
+        .status()
+        .context("cargo build guest")?;
+    if !status.success() {
+        bail!("guest build failed");
+    }
+    let crate_name = name.replace('-', "_");
+    let module_path = guest_dir
+        .join("target/wasm32-unknown-unknown/release")
+        .join(format!("{crate_name}.wasm"));
+    if !module_path.is_file() {
+        bail!("missing guest wasm at {}", module_path.display());
+    }
+    let module = fs::read(&module_path)?;
+    let component = wit_component::ComponentEncoder::default()
+        .module(&module)
+        .context("wit-component module")?
+        .encode()
+        .context("wit-component encode")?;
+    let out = match name {
+        "adjust-bill-gift" => root().join("fixtures/wasm-gift/plugin.wasm"),
+        other => root()
+            .join("fixtures")
+            .join(other)
+            .join("plugin.wasm"),
+    };
+    if let Some(parent) = out.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(&out, &component)?;
+    println!(
+        "Built component guest `{name}` → {} ({} bytes)",
+        out.display(),
+        component.len()
+    );
+    Ok(())
 }
 
 fn gen_key(args: &[String]) -> Result<()> {
@@ -573,8 +627,10 @@ Commands:
   remove <id>          Unwire a plugin; keeps its data unless --purge
   remove-decl <id>     Remove an installed declarative package from packages/declarative
   remove-wasm <id>     Remove an installed sandbox package from packages/wasm
+  build-guest [name]   Build WIT component guest (default: adjust-bill-gift → fixtures/wasm-gift/plugin.wasm)
   new <id>             Scaffold a new plugin crate (--ui also scaffolds the Svelte descriptor)
   package <id>         Regenerate plugin.package.json checksum for an in-tree plugin
+  gen-key|sign|verify  Package signing helpers (see docs/architecture/package-signing.md)
 
 Flags:
   --force              Replace an existing plugin directory on install

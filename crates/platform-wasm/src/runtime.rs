@@ -1,10 +1,26 @@
-use crate::abi::{pack_ptr_len, unpack_ptr_len};
+//! Wasmtime **component** host for `chaska:host@0.1.0`.
+
 use crate::host::HostCallbacks;
-use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use thiserror::Error;
-use wasmtime::{Caller, Engine, Linker, Module, Store};
+use wasmtime::component::{Component, Linker};
+use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
+
+wasmtime::component::bindgen!({
+    path: "../../wit",
+    world: "plugin",
+});
+
+/// Default fuel for a single guest invoke.
+pub const DEFAULT_FUEL: u64 = 5_000_000;
+/// Max linear memory bytes a guest store may grow to (~16 MiB).
+pub const DEFAULT_MEMORY_LIMIT_BYTES: usize = 16 * 1024 * 1024;
+/// Cap on guest-returned string bytes (adjust-bill / events errors).
+pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 256 * 1024;
+/// Wall-clock deadline for a single invoke.
+pub const DEFAULT_WALL_DEADLINE: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Error)]
 pub enum SandboxInvokeError {
@@ -14,6 +30,12 @@ pub enum SandboxInvokeError {
     Host(String),
     #[error("{0}")]
     Wasm(String),
+    #[error("sandbox fuel exhausted")]
+    FuelExhausted,
+    #[error("sandbox output exceeds {0} bytes")]
+    OutputOverflow(usize),
+    #[error("sandbox wall deadline exceeded")]
+    DeadlineExceeded,
 }
 
 pub trait SandboxGuest: Send + Sync {
@@ -88,41 +110,191 @@ impl SandboxRuntime {
     }
 }
 
-thread_local! {
-    static CURRENT_PURE: Cell<bool> = const { Cell::new(false) };
-    static HOST_SLOT: RefCell<Option<(*const (), *const ())>> = const { RefCell::new(None) };
+/// Store-scoped invoke state (replaces thread_local host slot).
+/// Host is a fat pointer split so `Store<InvokeState>: 'static` while the borrow
+/// only lives for the synchronous invoke.
+pub struct InvokeState {
+    host_data: *const (),
+    host_vtable: *const (),
+    pure: bool,
+    output_used: usize,
+    max_output: usize,
+    started: Instant,
+    wall_deadline: Duration,
+    limits: StoreLimits,
 }
 
-fn set_host(host: &dyn HostCallbacks) {
-    let raw = host as *const dyn HostCallbacks;
-    let parts = unsafe { std::mem::transmute::<_, (*const (), *const ())>(raw) };
-    HOST_SLOT.with(|c| *c.borrow_mut() = Some(parts));
-}
+impl InvokeState {
+    fn from_host(
+        host: &dyn HostCallbacks,
+        pure: bool,
+        max_output: usize,
+        wall_deadline: Duration,
+        limits: StoreLimits,
+    ) -> Self {
+        let raw = host as *const dyn HostCallbacks;
+        let (host_data, host_vtable) =
+            unsafe { std::mem::transmute::<_, (*const (), *const ())>(raw) };
+        Self {
+            host_data,
+            host_vtable,
+            pure,
+            output_used: 0,
+            max_output,
+            started: Instant::now(),
+            wall_deadline,
+            limits,
+        }
+    }
 
-fn clear_host() {
-    HOST_SLOT.with(|c| *c.borrow_mut() = None);
-}
-
-fn get_host() -> &'static dyn HostCallbacks {
-    HOST_SLOT.with(|c| {
-        let (data, vtable) = c.borrow().expect("sandbox host missing");
+    fn host(&self) -> &dyn HostCallbacks {
+        // Safety: pointer is set for the duration of a single synchronous invoke.
         unsafe {
             let raw = std::mem::transmute::<(*const (), *const ()), *const dyn HostCallbacks>((
-                data, vtable,
+                self.host_data,
+                self.host_vtable,
             ));
             &*raw
         }
-    })
+    }
+
+    fn check_deadline(&self) -> Result<(), SandboxInvokeError> {
+        if self.started.elapsed() > self.wall_deadline {
+            return Err(SandboxInvokeError::DeadlineExceeded);
+        }
+        Ok(())
+    }
+
+    fn account_output(&mut self, nbytes: usize) -> Result<(), SandboxInvokeError> {
+        self.output_used = self.output_used.saturating_add(nbytes);
+        if self.output_used > self.max_output {
+            return Err(SandboxInvokeError::OutputOverflow(self.max_output));
+        }
+        Ok(())
+    }
+}
+
+// Pointer is only dereferenced on the calling thread during invoke.
+unsafe impl Send for InvokeState {}
+
+impl chaska::host::log::Host for InvokeState {
+    fn log(&mut self, level: chaska::host::log::Level, message: String) {
+        if self.check_deadline().is_err() {
+            return;
+        }
+        let level = match level {
+            chaska::host::log::Level::Debug => "debug",
+            chaska::host::log::Level::Info => "info",
+            chaska::host::log::Level::Warn => "warn",
+            chaska::host::log::Level::Error => "error",
+        };
+        self.host().log(level, &message);
+    }
+}
+
+impl chaska::host::settings::Host for InvokeState {
+    fn get(&mut self) -> Result<String, String> {
+        self.check_deadline().map_err(|e| e.to_string())?;
+        if self.pure {
+            return Err("settings.get disabled in pure adjust-bill".into());
+        }
+        self.host().settings_get()
+    }
+
+    fn put(&mut self, document: String) -> Result<(), String> {
+        self.check_deadline().map_err(|e| e.to_string())?;
+        if self.pure {
+            return Err("settings.put disabled in pure adjust-bill".into());
+        }
+        self.host().settings_put(&document)
+    }
+}
+
+impl chaska::host::capabilities::Host for InvokeState {
+    fn invoke(&mut self, id: String, input: String) -> Result<String, String> {
+        self.check_deadline().map_err(|e| e.to_string())?;
+        if self.pure {
+            return Err("capabilities disabled in pure adjust-bill".into());
+        }
+        let _ = (id, input);
+        Err("capabilities.invoke is not allowlisted for this package".into())
+    }
+}
+
+impl chaska::host::entities::Host for InvokeState {
+    fn list_entities(&mut self, entity: String, query: String) -> Result<String, String> {
+        self.check_deadline().map_err(|e| e.to_string())?;
+        if self.pure {
+            return Err("entities disabled in pure adjust-bill".into());
+        }
+        self.host().entity_list(&entity, &query)
+    }
+
+    fn get_entity(&mut self, entity: String, id: String) -> Result<String, String> {
+        self.check_deadline().map_err(|e| e.to_string())?;
+        if self.pure {
+            return Err("entities disabled in pure adjust-bill".into());
+        }
+        self.host().entity_get(&entity, &id)
+    }
+
+    fn upsert_entity(&mut self, entity: String, document: String) -> Result<String, String> {
+        self.check_deadline().map_err(|e| e.to_string())?;
+        if self.pure {
+            return Err("entities disabled in pure adjust-bill".into());
+        }
+        self.host().entity_upsert(&entity, &document)
+    }
+
+    fn delete_entity(&mut self, entity: String, id: String) -> Result<(), String> {
+        self.check_deadline().map_err(|e| e.to_string())?;
+        if self.pure {
+            return Err("entities disabled in pure adjust-bill".into());
+        }
+        self.host().entity_delete(&entity, &id)
+    }
+}
+
+impl chaska::host::http::Host for InvokeState {
+    fn fetch(
+        &mut self,
+        method: String,
+        url: String,
+        headers: String,
+        body: String,
+    ) -> Result<String, String> {
+        self.check_deadline().map_err(|e| e.to_string())?;
+        if self.pure {
+            return Err("http disabled in pure adjust-bill".into());
+        }
+        let _ = (method, url, headers, body);
+        Err("http.fetch is not allowlisted for this package".into())
+    }
+}
+
+pub struct SandboxLimits {
+    pub fuel: u64,
+    pub memory_limit_bytes: usize,
+    pub max_output_bytes: usize,
+    pub wall_deadline: Duration,
+}
+
+impl Default for SandboxLimits {
+    fn default() -> Self {
+        Self {
+            fuel: DEFAULT_FUEL,
+            memory_limit_bytes: DEFAULT_MEMORY_LIMIT_BYTES,
+            max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
+            wall_deadline: DEFAULT_WALL_DEADLINE,
+        }
+    }
 }
 
 pub struct SandboxModule {
     package_id: String,
     engine: Engine,
-    module: Module,
-}
-
-struct WasmState {
-    last_error: Option<String>,
+    component: Component,
+    limits: SandboxLimits,
 }
 
 impl SandboxModule {
@@ -130,16 +302,27 @@ impl SandboxModule {
         package_id: impl Into<String>,
         bytes: &[u8],
     ) -> Result<Self, SandboxInvokeError> {
-        let mut config = wasmtime::Config::new();
+        Self::from_bytes_with_limits(package_id, bytes, SandboxLimits::default())
+    }
+
+    pub fn from_bytes_with_limits(
+        package_id: impl Into<String>,
+        bytes: &[u8],
+        limits: SandboxLimits,
+    ) -> Result<Self, SandboxInvokeError> {
+        let mut config = Config::new();
         config.consume_fuel(true);
+        config.wasm_component_model(true);
+        config.epoch_interruption(true);
         let engine =
             Engine::new(&config).map_err(|e| SandboxInvokeError::Wasm(format!("engine: {e}")))?;
-        let module = Module::new(&engine, bytes)
-            .map_err(|e| SandboxInvokeError::Wasm(format!("compile: {e}")))?;
+        let component = Component::new(&engine, bytes)
+            .map_err(|e| SandboxInvokeError::Wasm(format!("compile component: {e}")))?;
         Ok(Self {
             package_id: package_id.into(),
             engine,
-            module,
+            component,
+            limits,
         })
     }
 
@@ -152,28 +335,51 @@ impl SandboxModule {
         Self::from_bytes(package_id, &bytes)
     }
 
-    fn with_instance<R>(
+    fn with_store<R>(
         &self,
         host: &dyn HostCallbacks,
         pure: bool,
-        f: impl FnOnce(&mut Store<WasmState>, &wasmtime::Instance) -> Result<R, SandboxInvokeError>,
+        f: impl FnOnce(&mut Store<InvokeState>, &Plugin) -> Result<R, SandboxInvokeError>,
     ) -> Result<R, SandboxInvokeError> {
-        set_host(host);
-        CURRENT_PURE.with(|c| c.set(pure));
-        let result = (|| {
-            let mut linker = Linker::new(&self.engine);
-            define_imports(&mut linker)?;
-            let mut store = Store::new(&self.engine, WasmState { last_error: None });
-            store
-                .set_fuel(5_000_000)
-                .map_err(|e| SandboxInvokeError::Wasm(e.to_string()))?;
-            let instance = linker
-                .instantiate(&mut store, &self.module)
-                .map_err(|e| SandboxInvokeError::Wasm(format!("instantiate: {e}")))?;
-            f(&mut store, &instance)
-        })();
-        clear_host();
+        let store_limits = StoreLimitsBuilder::new()
+            .memory_size(self.limits.memory_limit_bytes)
+            .build();
+        let state = InvokeState::from_host(
+            host,
+            pure,
+            self.limits.max_output_bytes,
+            self.limits.wall_deadline,
+            store_limits,
+        );
+        let mut store = Store::new(&self.engine, state);
+        store.limiter(|s| &mut s.limits);
+        store
+            .set_fuel(self.limits.fuel)
+            .map_err(|e| SandboxInvokeError::Wasm(e.to_string()))?;
+        store.set_epoch_deadline(1);
+
+        let mut linker = Linker::new(&self.engine);
+        Plugin::add_to_linker(&mut linker, |s| s)
+            .map_err(|e| SandboxInvokeError::Wasm(format!("linker: {e}")))?;
+
+        let plugin = Plugin::instantiate(&mut store, &self.component, &linker)
+            .map_err(|e| SandboxInvokeError::Wasm(format!("instantiate: {e}")))?;
+
+        let result = f(&mut store, &plugin);
+        // Drop store before host borrow ends.
+        drop(store);
         result
+    }
+
+    fn map_trap(err: wasmtime::Error) -> SandboxInvokeError {
+        let msg = err.to_string();
+        if msg.contains("fuel") || msg.contains("all fuel") {
+            return SandboxInvokeError::FuelExhausted;
+        }
+        if msg.contains("epoch") {
+            return SandboxInvokeError::DeadlineExceeded;
+        }
+        SandboxInvokeError::Wasm(msg)
     }
 }
 
@@ -187,8 +393,21 @@ impl SandboxGuest for SandboxModule {
         host: &dyn HostCallbacks,
         draft_json: &str,
     ) -> Result<String, SandboxInvokeError> {
-        self.with_instance(host, true, |store, instance| {
-            call_guest_string(store, instance, "chaska_adjust_bill", draft_json)
+        self.with_store(host, true, |store, plugin| {
+            let result = plugin
+                .chaska_host_hooks()
+                .call_adjust_bill(&mut *store, draft_json)
+                .map_err(Self::map_trap)?;
+            match result {
+                Ok(out) => {
+                    store
+                        .data_mut()
+                        .account_output(out.len())
+                        .map_err(|e| e)?;
+                    Ok(out)
+                }
+                Err(err) => Err(SandboxInvokeError::Guest(err)),
+            }
         })
     }
 
@@ -199,318 +418,73 @@ impl SandboxGuest for SandboxModule {
         version: u16,
         payload_json: &str,
     ) -> Result<(), SandboxInvokeError> {
-        self.with_instance(host, false, |store, instance| {
-            call_guest_event(store, instance, event_type, version, payload_json)
-        })
-    }
-
-    fn tender_apply(
-        &self,
-        host: &dyn HostCallbacks,
-        input_json: &str,
-    ) -> Result<String, SandboxInvokeError> {
-        self.with_instance(host, false, |store, instance| {
-            if instance
-                .get_func(&mut *store, "chaska_tender_apply")
-                .is_none()
-            {
-                return Ok(r#"{"handled":false}"#.into());
+        self.with_store(host, false, |store, plugin| {
+            let result = plugin
+                .chaska_host_events()
+                .call_handle(&mut *store, event_type, version, payload_json)
+                .map_err(Self::map_trap)?;
+            match result {
+                Ok(()) => Ok(()),
+                Err(err) => Err(SandboxInvokeError::Guest(err)),
             }
-            call_guest_string(store, instance, "chaska_tender_apply", input_json)
         })
     }
 }
 
-fn define_imports(linker: &mut Linker<WasmState>) -> Result<(), SandboxInvokeError> {
-    linker
-        .func_wrap(
-            "chaska_host",
-            "log",
-            |mut caller: Caller<'_, WasmState>, level: i32, ptr: i32, len: i32| {
-                let msg = read_guest_str(&mut caller, ptr, len).unwrap_or_default();
-                let level = match level {
-                    0 => "debug",
-                    1 => "info",
-                    2 => "warn",
-                    _ => "error",
-                };
-                get_host().log(level, &msg);
-            },
-        )
-        .map_err(|e| SandboxInvokeError::Wasm(e.to_string()))?;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::MemoryHost;
+    use serde_json::json;
+    use std::path::PathBuf;
 
-    linker
-        .func_wrap(
-            "chaska_host",
-            "entity_get",
-            |mut caller: Caller<'_, WasmState>,
-             eptr: i32,
-             elen: i32,
-             iptr: i32,
-             ilen: i32|
-             -> i64 {
-                if CURRENT_PURE.with(|c| c.get()) {
-                    caller.data_mut().last_error =
-                        Some("entities disabled in pure adjust-bill".into());
-                    return 0;
-                }
-                let entity = read_guest_str(&mut caller, eptr, elen).unwrap_or_default();
-                let id = read_guest_str(&mut caller, iptr, ilen).unwrap_or_default();
-                match get_host().entity_get(&entity, &id) {
-                    Ok(doc) => write_guest_str(&mut caller, &doc).unwrap_or(0),
-                    Err(err) => {
-                        caller.data_mut().last_error = Some(err);
-                        0
-                    }
-                }
-            },
-        )
-        .map_err(|e| SandboxInvokeError::Wasm(e.to_string()))?;
-
-    linker
-        .func_wrap(
-            "chaska_host",
-            "entity_upsert",
-            |mut caller: Caller<'_, WasmState>,
-             eptr: i32,
-             elen: i32,
-             dptr: i32,
-             dlen: i32|
-             -> i64 {
-                if CURRENT_PURE.with(|c| c.get()) {
-                    caller.data_mut().last_error =
-                        Some("entities disabled in pure adjust-bill".into());
-                    return 0;
-                }
-                let entity = read_guest_str(&mut caller, eptr, elen).unwrap_or_default();
-                let doc = read_guest_str(&mut caller, dptr, dlen).unwrap_or_default();
-                match get_host().entity_upsert(&entity, &doc) {
-                    Ok(out) => write_guest_str(&mut caller, &out).unwrap_or(0),
-                    Err(err) => {
-                        caller.data_mut().last_error = Some(err);
-                        0
-                    }
-                }
-            },
-        )
-        .map_err(|e| SandboxInvokeError::Wasm(e.to_string()))?;
-
-    linker
-        .func_wrap(
-            "chaska_host",
-            "entity_list",
-            |mut caller: Caller<'_, WasmState>,
-             eptr: i32,
-             elen: i32,
-             qptr: i32,
-             qlen: i32|
-             -> i64 {
-                if CURRENT_PURE.with(|c| c.get()) {
-                    caller.data_mut().last_error =
-                        Some("entities disabled in pure adjust-bill".into());
-                    return 0;
-                }
-                let entity = read_guest_str(&mut caller, eptr, elen).unwrap_or_default();
-                let query = read_guest_str(&mut caller, qptr, qlen).unwrap_or_default();
-                match get_host().entity_list(&entity, &query) {
-                    Ok(out) => write_guest_str(&mut caller, &out).unwrap_or(0),
-                    Err(err) => {
-                        caller.data_mut().last_error = Some(err);
-                        0
-                    }
-                }
-            },
-        )
-        .map_err(|e| SandboxInvokeError::Wasm(e.to_string()))?;
-
-    linker
-        .func_wrap(
-            "chaska_host",
-            "entity_delete",
-            |mut caller: Caller<'_, WasmState>,
-             eptr: i32,
-             elen: i32,
-             iptr: i32,
-             ilen: i32|
-             -> i32 {
-                if CURRENT_PURE.with(|c| c.get()) {
-                    caller.data_mut().last_error =
-                        Some("entities disabled in pure adjust-bill".into());
-                    return 1;
-                }
-                let entity = read_guest_str(&mut caller, eptr, elen).unwrap_or_default();
-                let id = read_guest_str(&mut caller, iptr, ilen).unwrap_or_default();
-                match get_host().entity_delete(&entity, &id) {
-                    Ok(()) => 0,
-                    Err(err) => {
-                        caller.data_mut().last_error = Some(err);
-                        1
-                    }
-                }
-            },
-        )
-        .map_err(|e| SandboxInvokeError::Wasm(e.to_string()))?;
-
-    linker
-        .func_wrap(
-            "chaska_host",
-            "settings_get",
-            |mut caller: Caller<'_, WasmState>| -> i64 {
-                match get_host().settings_get() {
-                    Ok(doc) => write_guest_str(&mut caller, &doc).unwrap_or(0),
-                    Err(err) => {
-                        caller.data_mut().last_error = Some(err);
-                        0
-                    }
-                }
-            },
-        )
-        .map_err(|e| SandboxInvokeError::Wasm(e.to_string()))?;
-
-    linker
-        .func_wrap(
-            "chaska_host",
-            "settings_put",
-            |mut caller: Caller<'_, WasmState>, dptr: i32, dlen: i32| -> i32 {
-                let doc = read_guest_str(&mut caller, dptr, dlen).unwrap_or_default();
-                match get_host().settings_put(&doc) {
-                    Ok(()) => 0,
-                    Err(err) => {
-                        caller.data_mut().last_error = Some(err);
-                        1
-                    }
-                }
-            },
-        )
-        .map_err(|e| SandboxInvokeError::Wasm(e.to_string()))?;
-
-    Ok(())
-}
-
-fn read_guest_str(
-    caller: &mut Caller<'_, WasmState>,
-    ptr: i32,
-    len: i32,
-) -> Result<String, String> {
-    if ptr < 0 || len < 0 {
-        return Err("bad ptr/len".into());
+    fn gift_wasm() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/wasm-gift/plugin.wasm")
     }
-    let mem = caller
-        .get_export("memory")
-        .and_then(|e| e.into_memory())
-        .ok_or_else(|| "missing memory".to_string())?;
-    let data = mem.data(&*caller);
-    let start = ptr as usize;
-    let end = start
-        .checked_add(len as usize)
-        .ok_or_else(|| "overflow".to_string())?;
-    let slice = data
-        .get(start..end)
-        .ok_or_else(|| "out of bounds".to_string())?;
-    String::from_utf8(slice.to_vec()).map_err(|e| e.to_string())
-}
 
-fn write_guest_str(caller: &mut Caller<'_, WasmState>, text: &str) -> Result<i64, String> {
-    let alloc = caller
-        .get_export("chaska_alloc")
-        .and_then(|e| e.into_func())
-        .ok_or_else(|| "missing chaska_alloc".to_string())?;
-    let mut result = [wasmtime::Val::I32(0)];
-    alloc
-        .call(
-            &mut *caller,
-            &[wasmtime::Val::I32(text.len() as i32)],
-            &mut result,
-        )
-        .map_err(|e| e.to_string())?;
-    let ptr = result[0].unwrap_i32();
-    let mem = caller
-        .get_export("memory")
-        .and_then(|e| e.into_memory())
-        .ok_or_else(|| "missing memory".to_string())?;
-    let data = mem.data_mut(&mut *caller);
-    let start = ptr as usize;
-    let end = start + text.len();
-    data.get_mut(start..end)
-        .ok_or_else(|| "out of bounds".to_string())?
-        .copy_from_slice(text.as_bytes());
-    Ok(pack_ptr_len(ptr as u32, text.len() as u32))
-}
-
-fn call_guest_string(
-    store: &mut Store<WasmState>,
-    instance: &wasmtime::Instance,
-    export: &str,
-    input: &str,
-) -> Result<String, SandboxInvokeError> {
-    let alloc = instance
-        .get_typed_func::<i32, i32>(&mut *store, "chaska_alloc")
-        .map_err(|e| SandboxInvokeError::Wasm(e.to_string()))?;
-    let ptr = alloc
-        .call(&mut *store, input.len() as i32)
-        .map_err(|e| SandboxInvokeError::Wasm(e.to_string()))?;
-    let memory = instance
-        .get_memory(&mut *store, "memory")
-        .ok_or_else(|| SandboxInvokeError::Wasm("missing memory".into()))?;
-    memory
-        .write(&mut *store, ptr as usize, input.as_bytes())
-        .map_err(|e| SandboxInvokeError::Wasm(e.to_string()))?;
-    let func = instance
-        .get_typed_func::<(i32, i32), i64>(&mut *store, export)
-        .map_err(|e| SandboxInvokeError::Wasm(format!("{export}: {e}")))?;
-    let packed = func
-        .call(&mut *store, (ptr, input.len() as i32))
-        .map_err(|e| SandboxInvokeError::Wasm(e.to_string()))?;
-    if packed == 0 {
-        if let Some(err) = store.data().last_error.clone() {
-            return Err(SandboxInvokeError::Guest(err));
+    #[test]
+    fn component_adjust_bill_blocks_empty_gift_tender() {
+        let path = gift_wasm();
+        if !path.is_file() {
+            eprintln!("skip: missing {}", path.display());
+            return;
         }
-        return Err(SandboxInvokeError::Guest("guest returned empty".into()));
-    }
-    let (out_ptr, out_len) = unpack_ptr_len(packed);
-    let mut buf = vec![0u8; out_len as usize];
-    memory
-        .read(&mut *store, out_ptr as usize, &mut buf)
-        .map_err(|e| SandboxInvokeError::Wasm(e.to_string()))?;
-    String::from_utf8(buf).map_err(|e| SandboxInvokeError::Wasm(e.to_string()))
-}
-
-fn call_guest_event(
-    store: &mut Store<WasmState>,
-    instance: &wasmtime::Instance,
-    event_type: &str,
-    version: u16,
-    payload: &str,
-) -> Result<(), SandboxInvokeError> {
-    let alloc = instance
-        .get_typed_func::<i32, i32>(&mut *store, "chaska_alloc")
-        .map_err(|e| SandboxInvokeError::Wasm(e.to_string()))?;
-    let memory = instance
-        .get_memory(&mut *store, "memory")
-        .ok_or_else(|| SandboxInvokeError::Wasm("missing memory".into()))?;
-    let write =
-        |store: &mut Store<WasmState>, text: &str| -> Result<(i32, i32), SandboxInvokeError> {
-            let ptr = alloc
-                .call(&mut *store, text.len() as i32)
-                .map_err(|e| SandboxInvokeError::Wasm(e.to_string()))?;
-            memory
-                .write(&mut *store, ptr as usize, text.as_bytes())
-                .map_err(|e| SandboxInvokeError::Wasm(e.to_string()))?;
-            Ok((ptr, text.len() as i32))
+        let module = SandboxModule::load("gift", &path).expect("load component");
+        let host = MemoryHost {
+            pure: true,
+            ..Default::default()
         };
-    let (tptr, tlen) = write(store, event_type)?;
-    let (pptr, plen) = write(store, payload)?;
-    let func = instance
-        .get_typed_func::<(i32, i32, i32, i32, i32), i32>(&mut *store, "chaska_handle_event")
-        .map_err(|e| SandboxInvokeError::Wasm(e.to_string()))?;
-    let status = func
-        .call(&mut *store, (tptr, tlen, i32::from(version), pptr, plen))
-        .map_err(|e| SandboxInvokeError::Wasm(e.to_string()))?;
-    if status != 0 {
-        if let Some(err) = store.data().last_error.clone() {
-            return Err(SandboxInvokeError::Guest(err));
-        }
-        return Err(SandboxInvokeError::Guest("handle_event failed".into()));
+        let draft = json!({
+            "lines": [{"amount": 100}],
+            "tenders": [{ "method": "gift.card", "amount": 100, "reference": "" }],
+            "total": 100
+        });
+        let out = module.adjust_bill(&host, &draft.to_string()).unwrap();
+        assert!(out.contains("block_sale"), "{out}");
     }
-    Ok(())
+
+    #[test]
+    fn pure_mode_rejects_settings_put_via_host() {
+        let host = MemoryHost {
+            pure: true,
+            ..Default::default()
+        };
+        assert!(host.settings_put("{}").is_err());
+    }
+
+    #[test]
+    fn output_cap_errors_when_exceeded() {
+        let mut state = InvokeState::from_host(
+            &MemoryHost::default(),
+            true,
+            8,
+            Duration::from_secs(1),
+            StoreLimitsBuilder::new().memory_size(1024 * 1024).build(),
+        );
+        assert!(state.account_output(4).is_ok());
+        assert!(matches!(
+            state.account_output(8),
+            Err(SandboxInvokeError::OutputOverflow(8))
+        ));
+    }
 }

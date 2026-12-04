@@ -19,3 +19,7 @@ review/
 .windsurf/
 src-tauri/target
 src-tauri/pgwrap.exe
+
+# Built by `cargo xtask plugins build-guest`
+fixtures/wasm-gift/plugin.wasm
+crates/guests/**/target/

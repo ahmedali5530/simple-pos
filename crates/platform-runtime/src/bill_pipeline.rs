@@ -22,10 +22,21 @@ pub struct PipelineTender {
     pub reference: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PipelineLine {
+    pub amount: i32,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub reference: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct BillAdjustInput {
     /// Per-line amounts before discounts (cents).
     pub line_amounts: Vec<i32>,
+    /// Optional rich line metadata for sandbox drafts (source/reference).
+    pub lines: Vec<PipelineLine>,
     /// Running total before pipeline (usually sum of line_amounts).
     pub total: i32,
     pub tenders: Vec<PipelineTender>,
@@ -66,7 +77,27 @@ pub async fn run_adjust_pipeline(
     let sandbox_rows = sandbox::SandboxStore::list_enabled(tx).await?;
     if !sandbox_rows.is_empty() {
         let runtime = sandbox::SandboxStore::build_runtime(&sandbox_rows);
+        let draft_lines: Vec<serde_json::Value> = if input.lines.is_empty() {
+            input
+                .line_amounts
+                .iter()
+                .map(|amount| serde_json::json!({ "amount": amount }))
+                .collect()
+        } else {
+            input
+                .lines
+                .iter()
+                .map(|line| {
+                    serde_json::json!({
+                        "amount": line.amount,
+                        "source": line.source.clone().unwrap_or_default(),
+                        "reference": line.reference.clone().unwrap_or_default(),
+                    })
+                })
+                .collect()
+        };
         let draft = serde_json::json!({
+            "lines": draft_lines,
             "subtotal": input.line_amounts.iter().sum::<i32>(),
             "total": total,
             "tenders": tenders.iter().map(|t| serde_json::json!({
@@ -75,9 +106,16 @@ pub async fn run_adjust_pipeline(
                 "reference": t.reference.clone().unwrap_or_default(),
             })).collect::<Vec<_>>(),
         });
-        let raw = sandbox::run_adjust_bill(&runtime, &draft.to_string())?;
+        let draft_text = draft.to_string();
+        let raw = tokio::task::spawn_blocking(move || sandbox::run_adjust_bill(&runtime, &draft_text))
+            .await
+            .map_err(|e| AppError::BadRequest(format!("sandbox adjust join: {e}")))??;
         let view = sandbox::BillDraftView {
-            lines: vec![],
+            lines: draft
+                .get("lines")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default(),
             tenders: tenders
                 .iter()
                 .map(|t| TenderDraft {

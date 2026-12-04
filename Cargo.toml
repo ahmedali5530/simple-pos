@@ -7,3 +7,7 @@ members = [
     "crates/plugins/*",
     "crates/xtask",
 ]
+# Guests compile only for wasm32 via xtask; keep them out of host builds.
+exclude = [
+    "crates/guests/adjust-bill-gift",
+]

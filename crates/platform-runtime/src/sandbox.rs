@@ -261,22 +261,27 @@ impl SandboxStore {
     pub fn build_runtime(enabled: &[SandboxPackageRow]) -> SandboxRuntime {
         let mut guests: Vec<Arc<dyn SandboxGuest>> = Vec::new();
         for row in enabled {
-            if row.package_id == "gift" || row.package_id == "wasm.gift" {
-                if Path::new(&row.wasm_path).is_file() {
-                    match SandboxModule::load(&row.package_id, Path::new(&row.wasm_path)) {
-                        Ok(module) => {
-                            guests.push(Arc::new(module));
-                            continue;
-                        }
-                        Err(err) => {
-                            tracing::warn!(
-                                error = %err,
-                                package = %row.package_id,
-                                "falling back to native gift guest"
-                            );
-                        }
+            if Path::new(&row.wasm_path).is_file() {
+                match SandboxModule::load(&row.package_id, Path::new(&row.wasm_path)) {
+                    Ok(module) => {
+                        guests.push(Arc::new(module));
+                        continue;
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            error = %err,
+                            package = %row.package_id,
+                            "failed to load sandbox component"
+                        );
                     }
                 }
+            }
+            // Deprecated native stand-in when gift wasm is missing.
+            if row.package_id == "gift" || row.package_id == "wasm.gift" {
+                tracing::warn!(
+                    package = %row.package_id,
+                    "NativeGiftGuest fallback in use; ship plugin.wasm component instead"
+                );
                 guests.push(Arc::new(NativeGiftGuest));
             }
         }
@@ -305,16 +310,22 @@ pub async fn load_entities_into_host(
     plugin_id: &str,
     host: &MemoryHost,
 ) -> Result<(), AppError> {
-    let rows = crate::data_api::EntityStore::load_all(tx, plugin_id).await?;
-    let mut map = host
-        .entities
-        .lock()
-        .map_err(|e| AppError::BadRequest(e.to_string()))?;
-    map.clear();
-    for (entity, id, document) in rows {
-        map.insert((entity, id), document);
+    crate::plugin_schema::assume_plugin_role(tx, plugin_id).await?;
+    let result = async {
+        let rows = crate::data_api::EntityStore::load_all(tx, plugin_id).await?;
+        let mut map = host
+            .entities
+            .lock()
+            .map_err(|e| AppError::BadRequest(e.to_string()))?;
+        map.clear();
+        for (entity, id, document) in rows {
+            map.insert((entity, id), document);
+        }
+        Ok(())
     }
-    Ok(())
+    .await;
+    let _ = crate::plugin_schema::reset_role(tx).await;
+    result
 }
 
 pub async fn persist_entities_from_host(
@@ -323,26 +334,32 @@ pub async fn persist_entities_from_host(
     plugin_id: &str,
     host: &MemoryHost,
 ) -> Result<(), AppError> {
-    let map = host
-        .entities
-        .lock()
-        .map_err(|e| AppError::BadRequest(e.to_string()))?
-        .clone();
-    let existing = crate::data_api::EntityStore::load_all(tx, plugin_id).await?;
-    let keep: std::collections::HashSet<(String, String)> = map
-        .keys()
-        .map(|(e, id)| (e.clone(), id.clone()))
-        .collect();
-    for (entity, id, _) in existing {
-        if !keep.contains(&(entity.clone(), id.clone())) {
-            crate::data_api::EntityStore::delete(tx, plugin_id, &entity, &id).await?;
+    crate::plugin_schema::assume_plugin_role(tx, plugin_id).await?;
+    let result = async {
+        let map = host
+            .entities
+            .lock()
+            .map_err(|e| AppError::BadRequest(e.to_string()))?
+            .clone();
+        let existing = crate::data_api::EntityStore::load_all(tx, plugin_id).await?;
+        let keep: std::collections::HashSet<(String, String)> = map
+            .keys()
+            .map(|(e, id)| (e.clone(), id.clone()))
+            .collect();
+        for (entity, id, _) in existing {
+            if !keep.contains(&(entity.clone(), id.clone())) {
+                crate::data_api::EntityStore::delete(tx, plugin_id, &entity, &id).await?;
+            }
         }
+        for ((entity, _id), document) in map {
+            crate::data_api::EntityStore::upsert(tx, tenant_id, plugin_id, &entity, &document, &[])
+                .await?;
+        }
+        Ok(())
     }
-    for ((entity, _id), document) in map {
-        crate::data_api::EntityStore::upsert(tx, tenant_id, plugin_id, &entity, &document, &[])
-            .await?;
-    }
-    Ok(())
+    .await;
+    let _ = crate::plugin_schema::reset_role(tx).await;
+    result
 }
 
 pub fn run_adjust_bill(runtime: &SandboxRuntime, draft_json: &str) -> Result<String, AppError> {
@@ -377,10 +394,17 @@ pub async fn run_gift_bill_posted(
 ) -> Result<(), AppError> {
     let host = MemoryHost::default();
     load_entities_into_host(tx, "gift", &host).await?;
-    let guest = NativeGiftGuest;
-    guest
-        .handle_event(&host, "sales.bill_posted", 4, payload_json)
-        .map_err(|e| AppError::BadRequest(e.to_string()))?;
+    let enabled = SandboxStore::list_enabled(tx).await.unwrap_or_default();
+    let runtime = SandboxStore::build_runtime(&enabled);
+    if let Some(guest) = runtime.get("gift").or_else(|| runtime.get("wasm.gift")) {
+        guest
+            .handle_event(&host, "sales.bill_posted", 4, payload_json)
+            .map_err(|e| AppError::BadRequest(e.to_string()))?;
+    } else {
+        NativeGiftGuest
+            .handle_event(&host, "sales.bill_posted", 4, payload_json)
+            .map_err(|e| AppError::BadRequest(e.to_string()))?;
+    }
     persist_entities_from_host(tx, tenant_id, "gift", &host).await?;
     Ok(())
 }

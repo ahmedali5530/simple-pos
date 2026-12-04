@@ -24,6 +24,82 @@ pub struct SignatureFile {
     pub alg: String,
     pub signature_hex: String,
     pub content_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions_sha256: Option<String>,
+}
+
+/// When `CHASKA_REQUIRE_SIGNED_PACKAGES=1` (or true/yes), unsigned installs fail closed.
+pub fn require_signed_packages() -> bool {
+    matches!(
+        std::env::var("CHASKA_REQUIRE_SIGNED_PACKAGES")
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str(),
+        "1" | "true" | "yes" | "on"
+    )
+}
+
+pub fn permissions_digest(manifest: &Value) -> String {
+    let perms = manifest
+        .get("permissions")
+        .cloned()
+        .unwrap_or(Value::Array(vec![]));
+    let canonical = serde_json::to_vec(&perms).unwrap_or_default();
+    hash_bytes(&canonical)
+}
+
+fn assert_signature_metadata(manifest: &Value, signature: &SignatureFile) -> Result<(), AppError> {
+    let id = manifest
+        .get("id")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    let version = manifest
+        .get("version")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    if let Some(sig_id) = signature.package_id.as_deref() {
+        if sig_id != id {
+            return Err(AppError::BadRequest(format!(
+                "SIGNATURE package_id `{sig_id}` does not match manifest id `{id}`"
+            )));
+        }
+    }
+    if let Some(sig_ver) = signature.package_version.as_deref() {
+        if sig_ver != version {
+            return Err(AppError::BadRequest(format!(
+                "SIGNATURE package_version `{sig_ver}` does not match manifest version `{version}`"
+            )));
+        }
+    }
+    if let Some(sig_perm) = signature.permissions_sha256.as_deref() {
+        let expected = permissions_digest(manifest);
+        if sig_perm != expected {
+            return Err(AppError::BadRequest(
+                "SIGNATURE permissions_sha256 does not match manifest permissions".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Reject installs that would downgrade an already-installed version.
+pub fn reject_downgrade(installed_version: &str, candidate_version: &str) -> Result<(), AppError> {
+    let Ok(installed) = semver::Version::parse(installed_version.trim_start_matches('v')) else {
+        return Ok(());
+    };
+    let Ok(candidate) = semver::Version::parse(candidate_version.trim_start_matches('v')) else {
+        return Ok(());
+    };
+    if candidate < installed {
+        return Err(AppError::BadRequest(format!(
+            "refusing downgrade from {installed} to {candidate}"
+        )));
+    }
+    Ok(())
 }
 
 pub fn trust_keys_path() -> PathBuf {
@@ -105,14 +181,24 @@ pub fn sign_bytes(
     content_sha256: &str,
     kid: &str,
     signing_key: &SigningKey,
+    meta: Option<(&str, &str, &str)>,
 ) -> SignatureFile {
     let sig = signing_key.sign(payload);
-    SignatureFile {
+    let mut signature = SignatureFile {
         kid: kid.to_string(),
         alg: "ed25519".into(),
         signature_hex: hex::encode(sig.to_bytes()),
         content_sha256: content_sha256.to_string(),
+        package_id: None,
+        package_version: None,
+        permissions_sha256: None,
+    };
+    if let Some((id, version, perms_sha)) = meta {
+        signature.package_id = Some(id.to_string());
+        signature.package_version = Some(version.to_string());
+        signature.permissions_sha256 = Some(perms_sha.to_string());
     }
+    signature
 }
 
 pub fn write_signed_archive(
@@ -122,7 +208,33 @@ pub fn write_signed_archive(
     signing_key: &SigningKey,
 ) -> Result<SignatureFile, AppError> {
     let (payload, digest) = pack_dir_unsigned(source_dir)?;
-    let signature = sign_bytes(&payload, &digest, kid, signing_key);
+    let manifest_path = source_dir.join("manifest.json");
+    let meta = if manifest_path.is_file() {
+        let manifest: Value = serde_json::from_slice(
+            &fs::read(&manifest_path).map_err(|e| AppError::BadRequest(e.to_string()))?,
+        )
+        .map_err(|e| AppError::BadRequest(e.to_string()))?;
+        let id = manifest
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+        let version = manifest
+            .get("version")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+        let perms = permissions_digest(&manifest);
+        Some((id, version, perms))
+    } else {
+        None
+    };
+    let signature = match &meta {
+        Some((id, version, perms)) => {
+            sign_bytes(&payload, &digest, kid, signing_key, Some((id, version, perms)))
+        }
+        None => sign_bytes(&payload, &digest, kid, signing_key, None),
+    };
     let mut out = Vec::new();
     {
         let mut zip = ZipWriter::new(std::io::Cursor::new(&mut out));
@@ -246,6 +358,7 @@ pub fn verify_archive(path: &Path) -> Result<(Value, SignatureFile), AppError> {
         .map_err(|e| AppError::BadRequest(e.to_string()))?;
     let manifest: Value =
         serde_json::from_slice(&manifest_bytes).map_err(|e| AppError::BadRequest(e.to_string()))?;
+    assert_signature_metadata(&manifest, &signature)?;
     Ok((manifest, signature))
 }
 
@@ -283,10 +396,15 @@ pub fn signing_key_from_hex(secret_hex: &str) -> Result<SigningKey, AppError> {
 }
 
 /// Verify an extracted package directory that still contains a `SIGNATURE` sidecar.
-/// Packages without `SIGNATURE` (dev fixtures) are accepted.
+/// Packages without `SIGNATURE` are accepted only when require-signed is off.
 pub fn verify_installed_dir(dir: &Path) -> Result<Option<SignatureFile>, AppError> {
     let sig_path = dir.join("SIGNATURE");
     if !sig_path.is_file() {
+        if require_signed_packages() {
+            return Err(AppError::BadRequest(
+                "CHASKA_REQUIRE_SIGNED_PACKAGES=1 but package has no SIGNATURE".into(),
+            ));
+        }
         return Ok(None);
     }
     let signature: SignatureFile = serde_json::from_slice(
@@ -327,6 +445,11 @@ pub fn verify_installed_dir(dir: &Path) -> Result<Option<SignatureFile>, AppErro
     verifying
         .verify(&unsigned, &sig)
         .map_err(|_| AppError::BadRequest("installed package signature verification failed".into()))?;
+    if let Ok(text) = fs::read_to_string(dir.join("manifest.json")) {
+        if let Ok(manifest) = serde_json::from_str::<Value>(&text) {
+            assert_signature_metadata(&manifest, &signature)?;
+        }
+    }
     Ok(Some(signature))
 }
 
@@ -360,7 +483,10 @@ pub fn extract_verified(path: &Path, dest: &Path) -> Result<Value, AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     fn tmp(name: &str) -> PathBuf {
         let nanos = SystemTime::now()
@@ -372,6 +498,7 @@ mod tests {
 
     #[test]
     fn sign_verify_roundtrip_stable_hash() {
+        let _guard = ENV_LOCK.lock().unwrap();
         let dir = tmp("pkg");
         fs::create_dir_all(dir.join("ui")).unwrap();
         fs::write(
@@ -398,8 +525,11 @@ mod tests {
         let sig2 = write_signed_archive(&dir, &out2, "dev", &signing).unwrap();
         assert_eq!(sig1.content_sha256, sig2.content_sha256);
 
-        let (manifest, _) = verify_archive(&out1).unwrap();
+        let (manifest, sig) = verify_archive(&out1).unwrap();
         assert_eq!(manifest.get("id").and_then(|v| v.as_str()), Some("demo"));
+        assert_eq!(sig.package_id.as_deref(), Some("demo"));
+        assert_eq!(sig.package_version.as_deref(), Some("1.0.0"));
+        assert!(sig.permissions_sha256.is_some());
 
         let dest = tmp("extracted");
         extract_verified(&out1, &dest).unwrap();
@@ -413,5 +543,58 @@ mod tests {
         let _ = fs::remove_dir_all(&dest);
         let _ = fs::remove_dir_all(&trust_dir);
         std::env::remove_var("CHASKA_TRUST_KEYS");
+    }
+
+    #[test]
+    fn require_signed_rejects_missing_sidecar() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let dir = tmp("unsigned");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("manifest.json"), br#"{"id":"x","version":"1.0.0"}"#).unwrap();
+        std::env::set_var("CHASKA_REQUIRE_SIGNED_PACKAGES", "1");
+        let err = verify_installed_dir(&dir).unwrap_err();
+        assert!(err.to_string().contains("REQUIRE_SIGNED") || err.to_string().contains("SIGNATURE"));
+        std::env::remove_var("CHASKA_REQUIRE_SIGNED_PACKAGES");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unknown_kid_rejected() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let dir = tmp("kid");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("manifest.json"),
+            br#"{"id":"demo","version":"1.0.0","permissions":[]}"#,
+        )
+        .unwrap();
+        let (signing, _trust) = generate_dev_keypair();
+        let trust_dir = tmp("trust-empty");
+        fs::create_dir_all(&trust_dir).unwrap();
+        let keys_path = trust_dir.join("publisher_keys.json");
+        // Trust store has a different kid than the signature.
+        fs::write(
+            &keys_path,
+            serde_json::to_vec_pretty(&json!({
+                "keys": [{ "kid": "other", "public_key_hex": "00".repeat(32) }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::env::set_var("CHASKA_TRUST_KEYS", &keys_path);
+        let out = tmp("unknown-kid.chaska");
+        write_signed_archive(&dir, &out, "dev", &signing).unwrap();
+        let err = verify_archive(&out).unwrap_err();
+        assert!(err.to_string().contains("unknown signing key"));
+        std::env::remove_var("CHASKA_TRUST_KEYS");
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_file(&out);
+        let _ = fs::remove_dir_all(&trust_dir);
+    }
+
+    #[test]
+    fn downgrade_rejected() {
+        assert!(reject_downgrade("2.0.0", "1.9.9").is_err());
+        assert!(reject_downgrade("1.0.0", "1.0.1").is_ok());
     }
 }

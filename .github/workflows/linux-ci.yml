@@ -102,6 +102,11 @@ jobs:
       - name: Sandbox WASM gift smoke
         run: bash scripts/smoke-wasm-gift.sh
 
+      - name: Hostile sandbox + signing unit tests
+        run: |
+          cargo test -p platform-wasm --test hostile_sandbox
+          cargo test -p platform-runtime signing::tests -- --nocapture
+
       - name: Plugin data API smoke
         run: bash scripts/smoke-plugin-data-api.sh
 
